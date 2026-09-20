@@ -523,7 +523,7 @@ public final class DbSearch {
     }
 
     private static List<Result> intersectSortedLists(List<Result> toRet, List<List<Result>> lists) {
-        if (lists.size() < 0) {
+        if (lists.isEmpty()) {
             return toRet;
         }
         //optimize so shortest list is first

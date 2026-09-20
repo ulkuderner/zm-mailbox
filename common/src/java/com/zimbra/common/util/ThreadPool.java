@@ -47,8 +47,11 @@ public class ThreadPool implements Executor {
         mTimeout = timeout;
         NamedThreadFactory tfac = new NamedThreadFactory(name,
             Thread.NORM_PRIORITY);
-        mPool = new ThreadPoolExecutor(1, poolSize, 60, TimeUnit.SECONDS,
+        // with an unbounded queue ThreadPoolExecutor never grows past corePoolSize,
+        // so core must equal poolSize; idle threads still time out after 60s
+        mPool = new ThreadPoolExecutor(poolSize, poolSize, 60, TimeUnit.SECONDS,
             new LinkedBlockingQueue<Runnable>());
+        mPool.allowCoreThreadTimeOut(true);
         mPool.setThreadFactory(tfac);
         mActiveThreadsCounter = new ThreadCounter();
     }
@@ -135,8 +138,11 @@ public class ThreadPool implements Executor {
 
         public void run() {
             mCounter.inc();
-            mTask.run();
-            mCounter.dec();
+            try {
+                mTask.run();
+            } finally {
+                mCounter.dec();
+            }
         }
     }
 

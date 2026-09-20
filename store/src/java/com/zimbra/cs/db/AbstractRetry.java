@@ -17,6 +17,7 @@
 package com.zimbra.cs.db;
 
 import java.sql.SQLException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.zimbra.common.util.ZimbraLog;
 /**
@@ -32,19 +33,22 @@ public abstract class AbstractRetry<T> {
 
     protected boolean retryException(SQLException sqle)
     {
-        return Db.errorMatches(sqle, Db.Error.BUSY) || Db.errorMatches(sqle, Db.Error.LOCKED);
+        // BUSY/LOCKED: SQLite; DEADLOCK_DETECTED: MySQL/MariaDB (InnoDB rolls back the statement, safe to retry).
+        // NOTE: RetryPreparedStatement is not yet wired into the MySQL connection path; that is a follow-up.
+        return Db.errorMatches(sqle, Db.Error.BUSY) || Db.errorMatches(sqle, Db.Error.LOCKED)
+                || Db.errorMatches(sqle, Db.Error.DEADLOCK_DETECTED);
     }
 
     private static final int RETRY_LIMIT = 10;
     private static final int RETRY_DELAY = 1000;
     
-    private static int retryCount = 0;
+    private static final AtomicInteger retryCount = new AtomicInteger(0);
     public static int getTotalRetries() {
-        return retryCount;
+        return retryCount.get();
     }
     
-    private synchronized void incrementTotalRetries() {
-        retryCount++;
+    private void incrementTotalRetries() {
+        retryCount.incrementAndGet();
     }
 
     /**

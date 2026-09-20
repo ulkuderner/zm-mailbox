@@ -25,10 +25,16 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.base.Function;
 import com.google.common.base.MoreObjects;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.zimbra.common.localconfig.DebugConfig;
+import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.mailbox.BaseFolderInfo;
 import com.zimbra.common.mailbox.BaseItemInfo;
 import com.zimbra.common.mailbox.FolderStore;
@@ -56,7 +62,7 @@ public abstract class ImapListener extends Session {
     protected final ImapPath mPath;
     protected final ItemIdentifier folderId;
     protected final boolean  mIsVirtual;
-    protected ImapFolderData mFolder;
+    protected volatile ImapFolderData mFolder;
     protected ImapHandler handler;
     private final ImapMailboxStore imapMboxStore;
     private final Map<Integer, Integer> renumberCount = new ConcurrentHashMap<Integer, Integer>();
@@ -66,6 +72,13 @@ public abstract class ImapListener extends Session {
      *  the memory footprint of the paged data and helps keep the persisted
      *  cache up to date in case of restart. */
     private static final int RESERIALIZATION_THRESHOLD = DebugConfig.imapSerializedSessionNotificationOverloadThreshold;
+
+    /** Pushes IDLE notifications to the client off the thread that committed the mailbox change,
+     *  so socket I/O never happens while the Mailbox lock is held by the caller. One task per
+     *  listener is in flight at a time; each task drains whatever is pending when it runs. */
+    private static final ExecutorService IDLE_NOTIFIER = Executors.newCachedThreadPool(
+            new ThreadFactoryBuilder().setNameFormat("ImapIdleNotify-%d").setDaemon(true).build());
+    private final AtomicBoolean idleNotifyScheduled = new AtomicBoolean(false);
 
     protected static class AddedItems {
         protected List<ImapMessage> numbered, unnumbered;
@@ -473,7 +486,9 @@ public abstract class ImapListener extends Session {
             // RFC 2180 3.3: "The server MAY allow the DELETE/RENAME of a multi-accessed
             //                mailbox, but disconnect all other clients who have the
             //                mailbox accessed by sending a untagged BYE response."
-            handler.close();
+            if (handler != null) {
+                handler.close();
+            }
             handler = null;
         } else if (ImapMessage.SUPPORTED_TYPES.contains(type)) {
             mFolder.handleItemDelete(changeId, id, chg);
@@ -681,7 +696,11 @@ public abstract class ImapListener extends Session {
             }
 
             if (i4handler != null && i4handler.isIdle()) {
-                i4handler.sendNotifications(true, true);
+                if (LC.zimbra_imap_async_notify.booleanValue()) {
+                    scheduleIdleNotify(i4handler);
+                } else {
+                    i4handler.sendNotifications(true, true);
+                }
             }
         } catch (IOException e) {
             // ImapHandler.dropConnection clears our mHandler and calls SessionCache.clearSession,
@@ -701,6 +720,34 @@ public abstract class ImapListener extends Session {
 
     protected abstract void notifyPendingCreates(@SuppressWarnings("rawtypes") PendingModifications pns,
             int changeId, AddedItems added);
+
+    private void scheduleIdleNotify(final ImapHandler i4handler) {
+        if (!idleNotifyScheduled.compareAndSet(false, true)) {
+            return; // a task is already queued; it will pick up these changes too
+        }
+        try {
+            IDLE_NOTIFIER.execute(new Runnable() {
+                @Override
+                public void run() {
+                    idleNotifyScheduled.set(false);
+                    if (handler != i4handler || !i4handler.isIdle()) {
+                        return; // no longer idle; next command flushes notifications itself
+                    }
+                    try {
+                        i4handler.sendNotifications(true, true);
+                    } catch (IOException e) {
+                        ZimbraLog.imap.info("Failed to notify (%s), closing %s", e.toString(), ImapListener.this);
+                        i4handler.close();
+                    } catch (RuntimeException e) {
+                        ZimbraLog.imap.warn("error sending IDLE notifications for %s", ImapListener.this, e);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            idleNotifyScheduled.set(false);
+            ZimbraLog.imap.debug("IDLE notifier rejected task for %s", this, e);
+        }
+    }
 
     protected ImapFolder reload() throws ImapSessionClosedException {
         // ZESC-460, ZCS-4004: Ensure mailbox was not modified by another thread
@@ -816,6 +863,11 @@ public abstract class ImapListener extends Session {
         // ZESC-460, ZCS-4004: Ensure mailbox was not modified by another thread
         MailboxStore mbox = mailbox;
         if (mbox == null) {
+            return;
+        }
+        // cheap unlocked pre-check: only paged-out sessions need the cache access time bumped,
+        // so the common (paged-in) case does not take the mailbox lock on every IMAP command
+        if (!(mFolder instanceof PagedFolderData)) {
             return;
         }
         mbox.lock(true);

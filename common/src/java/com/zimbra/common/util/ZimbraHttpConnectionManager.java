@@ -88,9 +88,9 @@ public class ZimbraHttpConnectionManager {
     private static class InternalConnMgrParams extends ZimbraConnMgrParams {
 
         private InternalConnMgrParams() {
-            this.socketConfig = SocketConfig.custom().setSoTimeout(LC.httpclient_external_connmgr_so_timeout.intValue())
-                .setTcpNoDelay(LC.httpclient_external_connmgr_tcp_nodelay.booleanValue()).build();
-            this.reqConfig = RequestConfig.custom().setStaleConnectionCheckEnabled(LC.httpclient_external_connmgr_stale_connection_check.booleanValue())
+            this.socketConfig = SocketConfig.custom().setSoTimeout(LC.httpclient_internal_connmgr_so_timeout.intValue())
+                .setTcpNoDelay(LC.httpclient_internal_connmgr_tcp_nodelay.booleanValue()).build();
+            this.reqConfig = RequestConfig.custom().setStaleConnectionCheckEnabled(LC.httpclient_internal_connmgr_stale_connection_check.booleanValue())
                 .setConnectTimeout( LC.httpclient_internal_connmgr_connection_timeout.intValue())
                 .build();
         }
@@ -141,6 +141,7 @@ private static class ExternalConnMgrParams extends ZimbraConnMgrParams {
             this.socketConfig = SocketConfig.custom().setSoTimeout(LC.httpclient_external_connmgr_so_timeout.intValue())
                 .setTcpNoDelay(LC.httpclient_external_connmgr_tcp_nodelay.booleanValue()).build();
             this.reqConfig = RequestConfig.custom().setStaleConnectionCheckEnabled(LC.httpclient_external_connmgr_stale_connection_check.booleanValue())
+                .setConnectTimeout(LC.httpclient_external_connmgr_connection_timeout.intValue())
                 .build();
         }
 
@@ -164,7 +165,7 @@ private static class ExternalConnMgrParams extends ZimbraConnMgrParams {
          */
         @Override
         int getDefaultMaxConnectionsPerHost() {
-           return LC.httpclient_internal_connmgr_max_host_connections.intValue();
+           return LC.httpclient_external_connmgr_max_host_connections.intValue();
         }
 
         /* (non-Javadoc)
@@ -172,7 +173,7 @@ private static class ExternalConnMgrParams extends ZimbraConnMgrParams {
          */
         @Override
         int getMaxTotalConnection() {
-            return LC.httpclient_internal_connmgr_max_total_connections.intValue();
+            return LC.httpclient_external_connmgr_max_total_connections.intValue();
         }
     }
 
@@ -412,7 +413,7 @@ private static class ExternalConnMgrParams extends ZimbraConnMgrParams {
         }
 
         private long getReaperConnectionTimeout() {
-            return LC.httpclient_internal_connmgr_idle_reaper_connection_timeout.longValue();
+            return connMgr.getParams().getReaperConnectionTimeout();
         }
     }
 
@@ -454,7 +455,8 @@ private static class ExternalConnMgrParams extends ZimbraConnMgrParams {
                         connMgr.closeExpiredConnections();
                         // Optionally, close connections
                         // that have been idle longer than set sec
-                        connMgr.closeIdleConnections(this.connectionTimeout, TimeUnit.SECONDS);
+                        // LC value is in milliseconds
+                        connMgr.closeIdleConnections(this.connectionTimeout, TimeUnit.MILLISECONDS);
                     }
                 }
             } catch (InterruptedException ex) {

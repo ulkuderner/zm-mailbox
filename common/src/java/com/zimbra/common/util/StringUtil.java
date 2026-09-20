@@ -639,7 +639,10 @@ public class StringUtil {
         String line = template;
         Matcher matcher = pattern.matcher(line);
 
-        // Substitute multiple variables per line
+        // Group 1 is greedy, so each match splits off the LAST token. Substituted values are
+        // pushed onto the tail and only the untouched prefix is re-matched: a value that itself
+        // contains a token is never re-expanded (no infinite loop) and each pass shrinks the input.
+        StringBuilder tail = new StringBuilder();
         while (matcher.matches()) {
             String key = matcher.group(2);
             Object value = vars.get(key);
@@ -647,10 +650,11 @@ public class StringUtil {
                 ZimbraLog.misc.error("fillTemplate(): could not find key '" + key + "'");
                 value = "";
             }
-            line = matcher.group(1) + value + matcher.group(3);
+            tail.insert(0, matcher.group(3)).insert(0, String.valueOf(value));
+            line = matcher.group(1);
             matcher.reset(line);
         }
-        return line;
+        return tail.length() == 0 ? line : line + tail;
     }
 
     /**

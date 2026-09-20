@@ -55,7 +55,10 @@ public class IncomingDirectory {
         }
 
         private void reset() {
-            mTime = System.currentTimeMillis();
+            // strictly increasing: a same-millisecond reset or a clock step back must not
+            // reuse a <time>-<sequence> filename that may already exist
+            long now = System.currentTimeMillis();
+            mTime = now > mTime ? now : mTime + 1;
             mSequence = 0;
         }
 

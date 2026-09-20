@@ -45,7 +45,13 @@ import com.zimbra.cs.filter.ZimbraMailAdapter;
 
 public class DateTest extends AbstractTest {
     
-    static DateFormat mShortDateFormat = new SimpleDateFormat("yyyyMMdd");
+    // SimpleDateFormat is not thread-safe; sieve tests run concurrently on LMTP threads
+    static final ThreadLocal<DateFormat> mShortDateFormat = new ThreadLocal<DateFormat>() {
+        @Override
+        protected DateFormat initialValue() {
+            return new SimpleDateFormat("yyyyMMdd");
+        }
+    };
     static final String BEFORE = ":before";
     static final String AFTER = ":after";
 
@@ -84,7 +90,7 @@ public class DateTest extends AbstractTest {
                 StringListArgument strList = (StringListArgument) argument;
                 String datestr = (String) strList.getList().get(0);
                 try {
-                    date = mShortDateFormat.parse(datestr);
+                    date = mShortDateFormat.get().parse(datestr);
                 } catch (ParseException e) {
                     
                 }

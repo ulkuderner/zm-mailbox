@@ -79,6 +79,7 @@ public class FileLogWriter implements LogWriter {
 
     private File mFile;
     private RandomAccessFile mRAF;
+    private final byte[] mWriteBuf = new byte[64 * 1024]; // copy buffer for log(); guarded by mLock
     private long mFileSize;
     private long mLastLogTime;
 
@@ -293,7 +294,7 @@ public class FileLogWriter implements LogWriter {
             mLogCount++;
             seq = mLogSeq;
             int numRead;
-            byte[] buf = new byte[1024];
+            byte[] buf = mWriteBuf; // guarded by mLock
             while ((numRead = data.read(buf)) >= 0) {
                 mRAF.write(buf, 0, numRead);
                 mFileSize += numRead;

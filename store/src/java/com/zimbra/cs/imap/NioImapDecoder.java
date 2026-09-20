@@ -98,6 +98,7 @@ final class NioImapDecoder extends CumulativeProtocolDecoder {
                 if (ctx.overflow) {
                     if (in.get() == '\n') {
                         ctx.overflow = false;
+                        ctx.inRequest = false;
                         throw new TooLongLineException();
                     } else {
                         return true; // swallow
@@ -120,6 +121,16 @@ final class NioImapDecoder extends CumulativeProtocolDecoder {
                         } catch (IllegalArgumentException e) {
                             dispose(session);
                             throw new InvalidLiteralFormatException();
+                        }
+                        // First line of a request decides whether it is APPEND. Literals of any
+                        // other command are bounded by the max request size, so a huge literal
+                        // count is rejected here before NioImapRequest allocates a buffer for it.
+                        if (!ctx.inRequest) {
+                            ctx.append = "APPEND".equalsIgnoreCase(ImapRequest.getCommand(line));
+                        }
+                        ctx.inRequest = li != null && li.count > 0;
+                        if (!ctx.append && (maxLiteralSize < 0 || maxLiteralSize > maxLineLength)) {
+                            maxLiteralSize = maxLineLength;
                         }
                         if (li != null && li.count > 0) { // ignore empty literal
                             if (maxLiteralSize >= 0 && li.count > maxLiteralSize) {
@@ -155,6 +166,8 @@ final class NioImapDecoder extends CumulativeProtocolDecoder {
         private boolean overflow = false;
         private int literal = -1;
         private String request;
+        private boolean inRequest = false; // previous line ended with a literal, next line continues it
+        private boolean append = false;    // current request is APPEND
     }
 
     static final class TooLongLineException extends RecoverableProtocolDecoderException {

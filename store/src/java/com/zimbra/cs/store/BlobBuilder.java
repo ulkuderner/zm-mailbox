@@ -221,6 +221,10 @@ public class BlobBuilder {
         }
 
         try {
+            // finish the gzip stream first so the trailer is on disk before fsync
+            if (out instanceof GZIPOutputStream) {
+                ((GZIPOutputStream) out).finish();
+            }
             if (!DebugConfig.disableMessageStoreFsync) {
                 out.flush();
                 if (fc != null) {
@@ -244,18 +248,23 @@ public class BlobBuilder {
             {
               ZimbraLog.store.info("Blob compression is useless avoid it");
               GZIPInputStream in = null;
+              boolean copied = false;
               try {
                 uncompresedFile = File.createTempFile("blob","",file.getParentFile());
                 in = new GZIPInputStream(new FileInputStream(file));
                 out = createOutputStream(uncompresedFile);
                 IOUtils.copy(in,out);
-                blob.setCompressed(false);
+                copied = true;
               } finally {
                 IOUtils.closeQuietly(in);
                 IOUtils.closeQuietly(out);
-                file.delete();
-                if (uncompresedFile != null) {
-                  uncompresedFile.renameTo(file);
+                if (copied && uncompresedFile.renameTo(file)) {
+                  // only now is the uncompressed copy in place of the original
+                  blob.setCompressed(false);
+                } else if (uncompresedFile != null) {
+                  // copy or rename failed: keep the (valid) compressed original, drop the temp file
+                  ZimbraLog.store.warn("could not replace %s with uncompressed copy, keeping compressed blob", file);
+                  uncompresedFile.delete();
                 }
               }
             }

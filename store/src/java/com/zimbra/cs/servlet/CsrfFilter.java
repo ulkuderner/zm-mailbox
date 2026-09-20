@@ -19,10 +19,10 @@ package com.zimbra.cs.servlet;
 
 import java.io.IOException;
 import java.net.MalformedURLException;
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
-import java.util.Random;
 
 import javax.servlet.Filter;
 import javax.servlet.FilterChain;
@@ -58,7 +58,7 @@ public class CsrfFilter implements Filter {
     public static final String AUTH_TOKEN = "AuthToken";
     public static final String CSRF_TOKEN_CHECK = "CsrfTokenCheck";
     protected int maxCsrfTokenValidityInMs;
-    private Random nonceGen = null;
+    private static final SecureRandom nonceGen = new SecureRandom();
 
     /*
      * (non-Javadoc)
@@ -71,7 +71,6 @@ public class CsrfFilter implements Filter {
         Provisioning prov = Provisioning.getInstance();
         try {
             this.allowedRefHosts = prov.getConfig().getCsrfAllowedRefererHosts();
-            nonceGen = new Random();
             CsrfTokenKey.getCurrentKey();
             if (ZimbraLog.misc.isInfoEnabled()) {
                 ZimbraLog.misc.info("CSRF filter was initialized: "

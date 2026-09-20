@@ -293,7 +293,7 @@ public class Tag extends MailItem implements ZimbraTag {
         int delta = unread ? 1 : -1;
         for (UnderlyingData data : DbTag.getUnreadMessages(this)) {
             Message msg = mMailbox.getMessage(data);
-            if (msg.checkChangeID() || !msg.canAccess(ACL.RIGHT_WRITE)) {
+            if (msg.checkChangeID() && msg.canAccess(ACL.RIGHT_WRITE)) {
                 msg.updateUnread(delta, msg.isTagged(Flag.FlagInfo.DELETED) ? delta : 0);
                 msg.metadataChanged();
                 targets.add(msg.getId());

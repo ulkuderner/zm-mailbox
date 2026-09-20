@@ -44,7 +44,13 @@ import com.zimbra.cs.zookeeper.CuratorManager;
 public final class MailboxLock {
     private final ZLock zLock = DebugConfig.debugMailboxLock ? new DebugZLock() : new ZLock();
     private InterProcessSemaphoreMutex dLock = null;
-    private final Stack<Boolean> lockStack = new Stack<Boolean>();
+    // per-thread stack: hold counts are per thread, a shared Stack mixed the flags of concurrent holders
+    private final ThreadLocal<Stack<Boolean>> lockStack = new ThreadLocal<Stack<Boolean>>() {
+        @Override
+        protected Stack<Boolean> initialValue() {
+            return new Stack<Boolean>();
+        }
+    };
     private Mailbox mbox;
 
     public MailboxLock(String id, Mailbox mbox) {
@@ -168,7 +174,7 @@ public final class MailboxLock {
                     promote();
                     return;
                 }
-                lockStack.push(write);
+                lockStack.get().push(write);
                 try {
                     acquireDistributedLock(write);
                 } catch (ServiceException e) {
@@ -197,7 +203,7 @@ public final class MailboxLock {
                     promote();
                     return;
                 }
-                lockStack.push(write);
+                lockStack.get().push(write);
                 try {
                     acquireDistributedLock(write);
                 } catch (ServiceException e) {
@@ -221,7 +227,11 @@ public final class MailboxLock {
     public void release() {
         Boolean write = false;
         try {
-            write = lockStack.pop();
+            Stack<Boolean> stack = lockStack.get();
+            write = stack.pop();
+            if (stack.isEmpty()) {
+                lockStack.remove();
+            }
         } catch (EmptyStackException ese) {
             //should only occur if locked failed; i.e. tryLock() returned error
             //or if call site has unbalanced lock/release

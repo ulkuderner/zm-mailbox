@@ -41,7 +41,9 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Strings;
 import com.google.common.base.Supplier;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Multimaps;
 import com.google.common.collect.SetMultimap;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -213,8 +215,10 @@ public final class MailboxIndex {
                         mailbox.index.startReIndex(ManageIndexType.enableIndexing);
                     }
                 } else if (getDeferredCount(types) > 0) {
-                    // don't wait if an indexing is in progress by other thread
-                    indexDeferredItems(types, new BatchStatus(), false);
+                    // don't wait if an indexing is in progress by other thread; index at most
+                    // zimbra_index_search_max_deferred_sync items here, the rest goes to the batch executor
+                    indexDeferredItems(types, new BatchStatus(), false,
+                            LC.zimbra_index_search_max_deferred_sync.intValue());
                 }
             } catch (ServiceException e) {
                 ZimbraLog.index.error("Failed to index deferred items", e);
@@ -439,6 +443,15 @@ public final class MailboxIndex {
      */
     private void indexDeferredItems(Set<MailItem.Type> types, BatchStatus status, boolean wait)
             throws ServiceException {
+        indexDeferredItems(types, status, wait, 0);
+    }
+
+    /**
+     * @param limit max number of items to index on this thread, 0 = all; remaining items are submitted to
+     * {@link #INDEX_EXECUTOR} as a {@link BatchIndexTask}
+     */
+    private void indexDeferredItems(Set<MailItem.Type> types, BatchStatus status, boolean wait, int limit)
+            throws ServiceException {
         if (!isIndexingEnabled()) {
             ZimbraLog.index.debug("index skipping");
             return;
@@ -456,9 +469,14 @@ public final class MailboxIndex {
             return;
         }
         lastFailedTime = -1; // reset
+        boolean remaining = false;
         try {
             long start = System.currentTimeMillis();
             Collection<Integer> ids = getDeferredIds(types);
+            if (limit > 0 && ids.size() > limit) {
+                ids = ImmutableList.copyOf(Iterables.limit(ids, limit));
+                remaining = true;
+            }
             indexItemList(ids, status);
 
             long elapsed = System.currentTimeMillis() - start;
@@ -467,6 +485,13 @@ public final class MailboxIndex {
                     1000.0 * (status.getProcessed() - status.getFailed()) / elapsed);
         } finally {
             indexLock.release();
+        }
+        if (remaining) {
+            try {
+                INDEX_EXECUTOR.submit(new BatchIndexTask());
+            } catch (RejectedExecutionException e) {
+                ZimbraLog.index.warn("Skipping batch index of remaining deferred items because all index threads are busy");
+            }
         }
     }
 
@@ -1277,7 +1302,7 @@ public final class MailboxIndex {
      * @param types item types, empty set means all types
      * @return index deferred count
      */
-    private int getDeferredCount(Set<MailItem.Type> types) {
+    private synchronized int getDeferredCount(Set<MailItem.Type> types) {
         SetMultimap<MailItem.Type, Integer> ids;
         try {
             ids = Multimaps.synchronizedSetMultimap(getDeferredIds());
@@ -1299,7 +1324,7 @@ public final class MailboxIndex {
         }
     }
 
-    private SetMultimap<MailItem.Type, Integer> getDeferredIds() throws ServiceException {
+    private synchronized SetMultimap<MailItem.Type, Integer> getDeferredIds() throws ServiceException {
         if (!isIndexingEnabled()) {
             resetDeferredIds();
         } else if (deferredIds == null) {

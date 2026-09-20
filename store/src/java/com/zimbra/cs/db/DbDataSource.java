@@ -547,12 +547,15 @@ public class DbDataSource {
             fmt.format(" WHERE %s.mailbox_id = ?", dst);
             fmt.format(" AND data_source_id = ? AND folder_id = ?");
             if (prefix != null) {
-                fmt.format(" AND remote_id LIKE '%s%%'", prefix);
+                fmt.format(" AND remote_id LIKE ?");
             }
             stmt = conn.prepareStatement(fmt.toString());
             stmt.setInt(1, mbox.getId());
             stmt.setString(2, ds.getId());
             stmt.setInt(3, folderId);
+            if (prefix != null) {
+                stmt.setString(4, prefix + "%");
+            }
             rs = stmt.executeQuery();
             while (rs.next()) {
                 String s = DbMailItem.decodeMetadata(rs.getString(3));
@@ -1003,12 +1006,13 @@ public class DbDataSource {
             StringBuilder sb = new StringBuilder();
             sb.append("INSERT INTO ").append(getPurgedConvsTableName(mbox));
             sb.append("(mailbox_id, data_source_id, item_id, hash)");
-            sb.append(" SELECT ?, ").append(String.format("'%s', ", dsId)).append(" conv_id, hash");
+            sb.append(" SELECT ?, ?, conv_id, hash");
             sb.append(" FROM ").append(DbMailItem.getConversationTableName(mbox)).append(" ci");
             sb.append(" WHERE ci.mailbox_id = ? AND ci.conv_id = ?");
             stmt = conn.prepareStatement(sb.toString());
             int pos = 1;
             stmt.setInt(pos++, mbox.getId());
+            stmt.setString(pos++, dsId);
             pos = DbMailItem.setMailboxId(stmt, mbox, pos);
             stmt.setInt(pos++, item.getId());
             stmt.execute();

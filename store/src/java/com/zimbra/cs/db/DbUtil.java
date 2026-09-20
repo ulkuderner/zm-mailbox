@@ -143,7 +143,7 @@ public final class DbUtil {
      * @throws ServiceException if the query cannot be executed or an error occurs while retrieving results
      */
     public static DbResults executeQuery(DbConnection conn, String query) throws ServiceException {
-        return executeQuery(conn, query);
+        return executeQuery(conn, query, (Object[]) null);
     }
 
     /**

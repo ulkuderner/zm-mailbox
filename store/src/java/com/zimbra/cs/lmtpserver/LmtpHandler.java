@@ -156,7 +156,7 @@ public abstract class LmtpHandler extends ProtocolHandler {
             }
             if ("MAIL".equalsIgnoreCase(cmd)) {
                 final int fromColonLength = 5;
-                if (arg.length() < fromColonLength) {
+                if (arg == null || arg.length() < fromColonLength) {
                     break; // not enough room to carry "from:"
                 }
                 String fromColon = arg.substring(0, fromColonLength);
@@ -187,7 +187,7 @@ public abstract class LmtpHandler extends ProtocolHandler {
             }
             if ("RCPT".equalsIgnoreCase(cmd)) {
                 final int toColonLength = 3;
-                if (arg.length() < toColonLength) {
+                if (arg == null || arg.length() < toColonLength) {
                     break; // not enough room to carry "to:"
                 }
                 String toColon = arg.substring(0, toColonLength);

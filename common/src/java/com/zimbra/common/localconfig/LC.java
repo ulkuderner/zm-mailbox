@@ -86,6 +86,12 @@ public final class LC {
     @Supported
     public static final KnownKey zimbra_mysql_shutdown_timeout = KnownKey.newKey(60);
 
+    // DB connection pool: max ms to wait for a free connection (<= 0 blocks forever, the pre-10.1.8 behavior)
+    public static final KnownKey zimbra_mysql_connector_maxWait = KnownKey.newKey(30000);
+
+    // DB connection pool: validate each borrowed connection with "SELECT 1" (off by default)
+    public static final KnownKey zimbra_mysql_connector_testOnBorrow = KnownKey.newKey(false);
+
     @Supported
     public static final KnownKey zimbra_ldap_userdn = KnownKey.newKey("uid=zimbra,cn=admins,cn=zimbra");
 
@@ -94,6 +100,8 @@ public final class LC {
 
     @Supported
     public static final KnownKey zimbra_ldap_password = KnownKey.newKey("zimbra").protect();
+    // do not retry deleting an undecodable ephemeral (LDAP) value more often than this; 0 = every time (legacy)
+    public static final KnownKey zimbra_ephemeral_bad_value_retry_ms = KnownKey.newKey(3600000);
 
     @Supported
     public static final KnownKey zimbra_server_hostname = KnownKey.newKey("localhost");
@@ -116,6 +124,8 @@ public final class LC {
 
     @Supported
     public static final KnownKey zimbra_auth_always_send_refer = KnownKey.newKey(false);
+    // min interval between account reloads triggered by an unknown auth token id; 0 = every time (legacy)
+    public static final KnownKey zimbra_authtoken_reload_interval_ms = KnownKey.newKey(30000);
 
     @Supported
     public static final KnownKey zimbra_admin_service_port = KnownKey.newKey(7071);
@@ -169,6 +179,9 @@ public final class LC {
     @Supported
     public static final KnownKey zimbra_mailbox_galsync_cache = KnownKey.newKey(10000);
 
+    // per-mailbox Message-ID -> item id / subject hash -> conv id caches (conversation threading)
+    public static final KnownKey zimbra_mailbox_msgid_cache_size = KnownKey.newKey(100);
+
     @Supported
     public static final KnownKey zimbra_mailbox_change_checkpoint_frequency = KnownKey.newKey(100);
 
@@ -179,6 +192,10 @@ public final class LC {
     public static final KnownKey zimbra_mailbox_lock_timeout = KnownKey.newKey(60); // seconds
 
     public static final KnownKey zimbra_mailbox_lock_readwrite = KnownKey.newKey(true);
+
+    // deliver session/listener change notifications after the mailbox lock is released instead of inside it.
+    // Off by default: notification order across concurrent writers is then no longer guaranteed.
+    public static final KnownKey zimbra_mailbox_notify_outside_lock = KnownKey.newKey(false);
 
     @Supported
     public static final KnownKey zimbra_index_threads = KnownKey.newKey(10);
@@ -203,6 +220,10 @@ public final class LC {
 
     @Supported
     public static final KnownKey zimbra_index_deferred_items_failure_delay = KnownKey.newKey(300);
+
+    // max number of index-deferred items a text search indexes synchronously on the request thread
+    // before running the query; the remainder is handed to the batch index executor. 0 = unlimited (legacy)
+    public static final KnownKey zimbra_index_search_max_deferred_sync = KnownKey.newKey(1000);
 
     @Supported
     public static final KnownKey zimbra_index_max_transaction_bytes = KnownKey.newKey(5000000);
@@ -343,6 +364,8 @@ public final class LC {
 
     @Supported
     public static final KnownKey ldap_connect_timeout = KnownKey.newKey(30000);
+    // hold the per-account lock only for the lockout counter update, not across the LDAP/external bind
+    public static final KnownKey zimbra_ldap_verifypassword_narrow_lock = KnownKey.newKey(false);
 
     @Supported
     public static final KnownKey ldap_read_timeout = KnownKey.newKey(300000);
@@ -445,6 +468,8 @@ public final class LC {
 
     @Supported
     public static final KnownKey ldap_cache_account_maxage = KnownKey.newKey(15);
+    // after +/- on an ephemeral attr (auth tokens) patch the cached entry instead of re-reading it from LDAP master
+    public static final KnownKey zimbra_ldap_ephemeral_skip_refresh = KnownKey.newKey(true);
 
     @Supported
     public static final KnownKey ldap_cache_cos_maxsize = KnownKey.newKey(100);
@@ -880,14 +905,20 @@ public final class LC {
 
     public static final KnownKey zimbra_auth_provider = KnownKey.newKey("");
     public static final KnownKey zimbra_authtoken_cache_size = KnownKey.newKey(5000);
+    // max registered auth tokens per account; 0 = unlimited (legacy). Recommended: 200
+    public static final KnownKey zimbra_authtoken_max_per_account = KnownKey.newKey(0);
     public static final KnownKey zimbra_deregistered_authtoken_queue_size = KnownKey.newKey(5000);
     public static final KnownKey zimbra_jwt_cookie_size_limit = KnownKey.newKey(4096);
     public static final KnownKey zimbra_authtoken_cookie_domain = KnownKey.newKey("");
     public static final KnownKey zimbra_same_site_cookie = KnownKey.newKey("");
+    // min interval between expired-auth-token purges per account on token registration; 0 = every time (legacy)
+    public static final KnownKey zimbra_authtoken_purge_interval_ms = KnownKey.newKey(300000);
     public static final KnownKey zimbra_zmjava_options = KnownKey.newKey("-Xmx256m" +
             " -Dhttps.protocols=TLSv1.2,TLSv1.3" +
             " -Djdk.tls.client.protocols=TLSv1.2,TLSv1.3");
     public static final KnownKey zimbra_zmjava_java_library_path = KnownKey.newKey("");
+    // min interval between forced global config reloads caused by an unknown auth token key version
+    public static final KnownKey zimbra_authtokenkey_refresh_interval_ms = KnownKey.newKey(10000);
     public static final KnownKey zimbra_zmjava_java_ext_dirs = KnownKey.newKey("");
     public static final KnownKey debug_xmpp_disable_client_tls = KnownKey.newKey(0);
     public static final KnownKey im_dnsutil_dnsoverride = KnownKey.newKey("");
@@ -1498,6 +1529,9 @@ public final class LC {
 
     // imap folder pagination enabled
     public static final KnownKey zimbra_imap_folder_pagination_enabled =  KnownKey.newKey(false);
+
+    // send IDLE notifications from a separate thread instead of the thread holding the mailbox lock
+    public static final KnownKey zimbra_imap_async_notify = KnownKey.newKey(true);
 
     // wsdl use public service hostname
     public static final KnownKey wsdl_use_public_service_hostname =  KnownKey.newKey(true);

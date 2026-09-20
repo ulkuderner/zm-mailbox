@@ -759,7 +759,7 @@ public class Mailbox implements MailboxStore {
     private static final int MAX_ITEM_CACHE_WITH_LISTENERS = LC.zimbra_mailbox_active_cache.intValue();
     private static final int MAX_ITEM_CACHE_WITHOUT_LISTENERS = LC.zimbra_mailbox_inactive_cache.intValue();
     private static final int MAX_ITEM_CACHE_FOR_GALSYNC_MAILBOX = LC.zimbra_mailbox_galsync_cache.intValue();
-    private static final int MAX_MSGID_CACHE = 10;
+    private static final int MAX_MSGID_CACHE = Math.max(1, LC.zimbra_mailbox_msgid_cache_size.intValue());
 
     private final int mId;
     private MailboxData mData;
@@ -6699,8 +6699,8 @@ public class Mailbox implements MailboxStore {
 
     public List<Conversation> lookupConversation(ParsedMessage pm) throws ServiceException {
         boolean success = false;
-        beginTransaction("lookupConversation", null);
         try {
+            beginTransaction("lookupConversation", null);
             List<Conversation> result = pm.getThreader(this).lookupConversation();
             success = true;
             return result;
@@ -9953,6 +9953,7 @@ public class Mailbox implements MailboxStore {
         }
         PendingDelete deletes = null; // blob and index to delete
         List<Object> rollbackDeletes = null; // blob to delete for failure cases
+        ChangeNotification pendingNotification = null; // delivered after the lock is released (LC opt-in)
         try {
             if (!currentChange().isActive()) {
                 // would like to throw here, but it might cover another
@@ -10065,7 +10066,7 @@ public class Mailbox implements MailboxStore {
                                                // deletes outside the lock
             // We are finally done with database and redo commits. Cache update
             // comes last.
-            commitCache(currentChange());
+            pendingNotification = commitCache(currentChange());
 
             // Do deferred index check after commitCache to avoid nested db connection acquisitions.  commitCache()
             // will release the transaction's db connection before index.maybeIndexDeferredItems() acquires a new one
@@ -10075,6 +10076,12 @@ public class Mailbox implements MailboxStore {
             }
         } finally {
             lock.release();
+
+            // listener/session notifications outside the lock so slow listeners (memcached, IMAP sessions, ...)
+            // do not extend the critical section; only when zimbra_mailbox_notify_outside_lock=true
+            if (pendingNotification != null) {
+                deliverNotification(pendingNotification);
+            }
 
             // process cleanup deletes outside the lock as we support alternative blob stores for which a delete may
             // entail a blocking network operation
@@ -10267,9 +10274,13 @@ public class Mailbox implements MailboxStore {
         }
     }
 
-    private void commitCache(MailboxChange change) {
+    /**
+     * @return the notification to deliver after the mailbox lock is released, or null if there is nothing to
+     * notify or it was already delivered here (zimbra_mailbox_notify_outside_lock=false, the default)
+     */
+    private ChangeNotification commitCache(MailboxChange change) {
         if (change == null) {
-            return;
+            return null;
         }
         ChangeNotification notification = null;
 
@@ -10282,7 +10293,6 @@ public class Mailbox implements MailboxStore {
             change.dirty = new PendingLocalModifications();
         }
 
-        Session source = change.octxt == null ? null : change.octxt.getSession();
         assert (!change.hasChanges() || lock.isWriteLockedByCurrentThread());
 
         try {
@@ -10356,16 +10366,25 @@ public class Mailbox implements MailboxStore {
             change.reset();
         }
 
-        if (notification != null) {
-            for (Session session : mListeners) {
-                try {
-                    session.notifyPendingChanges(notification.mods, notification.lastChangeId, source);
-                } catch (RuntimeException e) {
-                    ZimbraLog.mailbox.error("ignoring error during notification", e);
-                }
-            }
-            MailboxListener.notifyListeners(notification);
+        if (notification != null && LC.zimbra_mailbox_notify_outside_lock.booleanValue()) {
+            return notification;
         }
+        if (notification != null) {
+            deliverNotification(notification);
+        }
+        return null;
+    }
+
+    private void deliverNotification(ChangeNotification notification) {
+        Session source = notification.ctxt == null ? null : notification.ctxt.getSession();
+        for (Session session : mListeners) {
+            try {
+                session.notifyPendingChanges(notification.mods, notification.lastChangeId, source);
+            } catch (RuntimeException e) {
+                ZimbraLog.mailbox.error("ignoring error during notification", e);
+            }
+        }
+        MailboxListener.notifyListeners(notification);
     }
 
     private List<Object> rollbackCache(MailboxChange change) {
@@ -10792,9 +10811,9 @@ public class Mailbox implements MailboxStore {
     }
 
     public void purgeDataSourceMessage(OperationContext octxt, Message msg, String dataSourceId) throws ServiceException {
-        beginTransaction("purgeMessage", octxt);
         boolean success = false;
         try {
+            beginTransaction("purgeMessage", octxt);
             DbDataSource.purgeMessage(this, msg, dataSourceId);
             success = true;
         } finally {
@@ -10803,9 +10822,9 @@ public class Mailbox implements MailboxStore {
     }
 
     public boolean dataSourceMessageIsPurged(DataSource ds, String remoteId) throws ServiceException {
-        beginReadTransaction("checkUidPurged", null);
         boolean success = false;
         try {
+            beginReadTransaction("checkUidPurged", null);
             boolean isPurged = DbDataSource.uidIsPurged(ds, remoteId);
             success = true;
             return isPurged;
@@ -10815,9 +10834,9 @@ public class Mailbox implements MailboxStore {
     }
 
     public long getDataSourceUsage(DataSource dataSource) throws ServiceException {
-        beginReadTransaction("dataSourceUsage", null);
         boolean success = false;
         try {
+            beginReadTransaction("dataSourceUsage", null);
             long usage = DbDataSource.getDataSourceUsage(dataSource);
             success = true;
             return usage;
@@ -10827,9 +10846,9 @@ public class Mailbox implements MailboxStore {
     }
 
     public void setPreviousFolder(OperationContext octx, int id, String prevFolder) throws ServiceException {
-        beginTransaction("setPrevFolder", octx);
         boolean success = false;
         try {
+            beginTransaction("setPrevFolder", octx);
             DbMailItem.setPreviousFolder(this, id, prevFolder);
             success = true;
         } finally {

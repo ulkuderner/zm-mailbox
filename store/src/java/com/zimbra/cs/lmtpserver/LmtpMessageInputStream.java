@@ -45,6 +45,7 @@ public class LmtpMessageInputStream extends InputStream {
 
     private static final int CR = 13;
     private static final int LF = 10;
+    private static final int CHUNK = 8192;
 
     private PushbackInputStream mIn;
     private int mMessageSize = 0;
@@ -66,7 +67,7 @@ public class LmtpMessageInputStream extends InputStream {
     private boolean mGotLF = true;
     
     public LmtpMessageInputStream(InputStream in, String prefix) {
-        mIn = new PushbackInputStream(in);
+        mIn = new PushbackInputStream(in, CHUNK); // block reads may push back up to a whole chunk
         
         if (prefix != null) {
             mPrefix = new LinkedList<Integer>();
@@ -195,6 +196,14 @@ public class LmtpMessageInputStream extends InputStream {
             return 0;
         }
 
+        if (mPrefix == null && !mDone) {
+            int n = readBlock(b, off, len);
+            if (n != 0) {
+                return n;
+            }
+            // 0: chunk ended inside a "<CRLF>." lookahead; fall through to the byte loop for progress
+        }
+
         int c = read();
         if (c == -1) {
             return -1;
@@ -210,5 +219,78 @@ public class LmtpMessageInputStream extends InputStream {
             b[off + i] = (byte) c;
         }
         return i;
+    }
+
+    /**
+     * Block version of {@link #read()}: reads one chunk from the underlying stream and applies the
+     * same state machine (mGotCR/mGotLF/mMessageSize) byte by byte, but copies straight into b.
+     * The only construct that needs lookahead is "<CRLF>." (dot transparency / end of message);
+     * when the chunk ends inside it, the unprocessed tail is pushed back and the caller falls back
+     * to {@link #read()}, which handles EOF-in-the-middle exactly as before.
+     *
+     * @return bytes copied (>0), -1 at end of message, or 0 if nothing could be decided from this chunk
+     *
+     * Test: input "a\r\n.b\r\n..\r\n.\r\nX" -> reads "a\r\nb\r\n.\r\n" then -1, "X" is left in the
+     * underlying stream; input "a\r\n.\r" then EOF -> IOException; same results for any chunk size.
+     */
+    private int readBlock(byte[] b, int off, int len) throws IOException {
+        byte[] buf = new byte[Math.min(len, CHUNK)];
+        int n = mIn.read(buf, 0, buf.length);
+        if (n == -1) {
+            mDone = true;
+            throw new IOException("End of stream encountered when looking for <CR><LF>.<CR><LF>");
+        }
+        int out = 0;
+        int i = 0;
+        while (i < n) {
+            int c = buf[i] & 0xff;
+            if (c == CR) {
+                mGotCR = true;
+                mGotLF = false;
+            } else if (c == LF) {
+                if (mGotCR) {
+                    mGotLF = true;
+                }
+            } else if (!(mGotCR && mGotLF) || c != '.') {
+                mGotCR = false;
+                mGotLF = false;
+            } else {
+                // Got '<CRLF>.' - need the next two bytes
+                if (i + 2 >= n) {
+                    mIn.unread(buf, i, n - i);
+                    break;
+                }
+                int c1 = buf[i + 1] & 0xff;
+                if (c1 != CR) {
+                    // Strip the dot and return the next character (transparency).
+                    mGotCR = false;
+                    mGotLF = false;
+                    mMessageSize++;
+                    b[off + out++] = (byte) c1;
+                    i += 2;
+                    continue;
+                }
+                int c2 = buf[i + 2] & 0xff;
+                if (c2 != LF) {
+                    // Edge case: '<CRLF>.<CR>' followed by something other than LF.
+                    mGotCR = true;
+                    mGotLF = false;
+                    mMessageSize++;
+                    b[off + out++] = (byte) CR;
+                    i += 2; // c2 is processed on the next pass
+                    continue;
+                }
+                // Got '<CRLF>.<CRLF>'
+                mDone = true;
+                if (i + 3 < n) {
+                    mIn.unread(buf, i + 3, n - (i + 3));
+                }
+                return out > 0 ? out : -1;
+            }
+            mMessageSize++;
+            b[off + out++] = (byte) c;
+            i++;
+        }
+        return out;
     }
 }

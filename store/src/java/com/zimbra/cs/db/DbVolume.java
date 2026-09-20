@@ -366,10 +366,10 @@ public final class DbVolume {
         PreparedStatement stmt = null;
         ResultSet rs = null;
         try {
-            stmt = conn.prepareStatement("SELECT count(*) from "+DbMailbox.qualifyTableName(groupId, table) + " where locator=?");
-            stmt.setInt(1, volumeId);
+            stmt = conn.prepareStatement("SELECT 1 from "+DbMailbox.qualifyTableName(groupId, table) + " where locator=? " + Db.getInstance().limit(1));
+            stmt.setString(1, String.valueOf(volumeId));
             rs = stmt.executeQuery();
-            return (rs.next() && rs.getInt(1) > 0);
+            return rs.next();
         } catch (SQLException e) {
             throw ServiceException.FAILURE("counting "+table+" refs", e);
         } finally {

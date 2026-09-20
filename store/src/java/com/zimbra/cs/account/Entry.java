@@ -171,6 +171,41 @@ public abstract class Entry implements ToZJSONObject {
         resetData();
     }
 
+    /**
+     * Add or remove a single value of a multi-valued attribute in the cached
+     * attribute map without reloading the entry from LDAP. Copy-on-write so
+     * concurrent readers keep seeing a consistent map.
+     */
+    public synchronized void updateCachedMultiAttrValue(String name, String value, boolean add) {
+        String realName = name;
+        if (!mAttrs.containsKey(name)) {
+            for (String k : mAttrs.keySet()) {
+                if (k.equalsIgnoreCase(name)) {
+                    realName = k;
+                    break;
+                }
+            }
+        }
+        List<String> values = new ArrayList<String>(Arrays.asList(objectToStringArray(mAttrs.get(realName))));
+        if (add) {
+            if (!values.contains(value)) {
+                values.add(value);
+            }
+        } else {
+            values.remove(value);
+        }
+        Map<String, Object> attrs = new HashMap<String, Object>(mAttrs);
+        if (values.isEmpty()) {
+            attrs.remove(realName);
+        } else if (values.size() == 1) {
+            attrs.put(realName, values.get(0));
+        } else {
+            attrs.put(realName, values.toArray(new String[values.size()]));
+        }
+        mAttrs = attrs;
+        resetData();
+    }
+
     public synchronized void setDefaults(Map<String,Object> defaults) {
         mDefaults = defaults;
         resetData();

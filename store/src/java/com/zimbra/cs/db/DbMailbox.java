@@ -617,6 +617,7 @@ public final class DbMailbox {
                     stmt.executeUpdate();
                 } catch (SQLException e) {
                     if (Db.errorMatches(e, Db.Error.DUPLICATE_ROW)) {
+                        DbPool.closeStatement(stmt);
                         stmt = conn.prepareStatement("UPDATE " + qualifyZimbraTableName(mbox, TABLE_METADATA) +
                                 " SET metadata = ? WHERE " + DbMailItem.IN_THIS_MAILBOX_AND + "section = ?");
                         int pos = 1;
@@ -630,6 +631,9 @@ public final class DbMailbox {
                             String msg = String.format("Unexpected number of rows (%d) updated for section %s", numRows, section);
                             throw ServiceException.FAILURE(msg, e);
                         }
+                    } else {
+                        // non-duplicate errors must not be swallowed silently
+                        throw e;
                     }
                 }
             }

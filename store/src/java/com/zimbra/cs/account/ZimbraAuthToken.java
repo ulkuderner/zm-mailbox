@@ -18,6 +18,11 @@ package com.zimbra.cs.account;
 
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
@@ -47,12 +52,15 @@ import com.zimbra.common.util.MapUtil;
 import com.zimbra.common.util.ZimbraCookie;
 import com.zimbra.common.util.ZimbraHttpConnectionManager;
 import com.zimbra.cs.account.auth.AuthMechanism.AuthMech;
+import com.zimbra.cs.account.ldap.LdapProvisioning;
 import com.zimbra.cs.ephemeral.EphemeralInput;
 import com.zimbra.cs.ephemeral.EphemeralInput.AbsoluteExpiration;
 import com.zimbra.cs.ephemeral.EphemeralInput.Expiration;
 import com.zimbra.cs.ephemeral.EphemeralKey;
 import com.zimbra.cs.ephemeral.EphemeralLocation;
 import com.zimbra.cs.ephemeral.EphemeralStore;
+import com.zimbra.cs.ephemeral.ExpirableEphemeralKeyValuePair;
+import com.zimbra.cs.ephemeral.LdapAttributeEncoder;
 import com.zimbra.cs.ephemeral.LdapEntryLocation;
 
 /**
@@ -60,7 +68,9 @@ import com.zimbra.cs.ephemeral.LdapEntryLocation;
  * @author schemers
  */
 public class ZimbraAuthToken extends AuthToken implements Cloneable {
-    private static final Map<String, ZimbraAuthToken> CACHE = MapUtil.newLruMap(LC.zimbra_authtoken_cache_size.intValue());
+    // synchronized LRU map: lock held only for map ops, not for HMAC verification
+    private static final Map<String, ZimbraAuthToken> CACHE = java.util.Collections.synchronizedMap(
+            MapUtil.<String, ZimbraAuthToken>newLruMap(LC.zimbra_authtoken_cache_size.intValue()));
     private static final Log LOG = LogFactory.getLog(AuthToken.class);
     private AuthTokenProperties properties;
 
@@ -91,7 +101,7 @@ public class ZimbraAuthToken extends AuthToken implements Cloneable {
      * Return an AuthToken object using an encoded authtoken. Caller should call isExpired on returned
      * authToken before using it.
      */
-    public synchronized static AuthToken getAuthToken(String encoded) throws AuthTokenException {
+    public static AuthToken getAuthToken(String encoded) throws AuthTokenException {
         ZimbraAuthToken at = CACHE.get(encoded);
         if (at == null) {
             at = new ZimbraAuthToken(encoded);
@@ -289,12 +299,67 @@ public class ZimbraAuthToken extends AuthToken implements Cloneable {
                 } catch (ServiceException e) {
                     LOG.error("unable to de-register auth token", e);
                 }
+                int maxTokens = LC.zimbra_authtoken_max_per_account.intValue();
+                if (maxTokens > 0) {
+                    try {
+                        trimAuthTokens(acct, maxTokens);
+                    } catch (ServiceException e) {
+                        LOG.warn("unable to trim auth tokens for account %s", acct.getName(), e);
+                    }
+                }
                 Expiration expiration = new AbsoluteExpiration(properties.getExpires());
                 acct.addAuthTokens(String.valueOf(properties.getTokenID()), properties.getServerVersion(), expiration);
             }
         } catch (ServiceException e) {
             LOG.error("unable to register auth token", e);
         }
+    }
+
+    /**
+     * Keep at most (maxTokens - 1) registered tokens so the one being added fits.
+     * Removes the earliest-expiring tokens first. Only the LDAP ephemeral backend
+     * exposes the raw value list on the entry; for other backends the raw list is
+     * empty and this is a no-op.
+     */
+    private static void trimAuthTokens(Account acct, int maxTokens) throws ServiceException {
+        String[] raw = acct.getMultiAttr(Provisioning.A_zimbraAuthTokens, false, true);
+        if (raw.length < maxTokens) {
+            return;
+        }
+        Provisioning prov = Provisioning.getInstance();
+        if (!(prov instanceof LdapProvisioning)) {
+            return;
+        }
+        LdapAttributeEncoder encoder = new LdapAttributeEncoder();
+        List<Object[]> live = new ArrayList<Object[]>(raw.length);
+        for (String v : raw) {
+            try {
+                ExpirableEphemeralKeyValuePair kvp = encoder.decode(Provisioning.A_zimbraAuthTokens, v);
+                Long exp = kvp.getExpiration();
+                live.add(new Object[] { exp == null ? Long.valueOf(0L) : exp, v });
+            } catch (ServiceException e) {
+                // undecodable values are purged elsewhere
+            }
+        }
+        int excess = live.size() - maxTokens + 1;
+        if (excess <= 0) {
+            return;
+        }
+        Collections.sort(live, new Comparator<Object[]>() {
+            @Override
+            public int compare(Object[] a, Object[] b) {
+                return ((Long) a[0]).compareTo((Long) b[0]);
+            }
+        });
+        List<String> toRemove = new ArrayList<String>(excess);
+        for (int i = 0; i < excess; i++) {
+            toRemove.add((String) live.get(i)[1]);
+        }
+        LOG.warn("account %s has %d auth tokens (cap %d); removing %d oldest", acct.getName(), live.size(), maxTokens, excess);
+        Map<String, Object> attrs = new HashMap<String, Object>();
+        attrs.put("-" + Provisioning.A_zimbraAuthTokens, toRemove.toArray(new String[toRemove.size()]));
+        // single LDAP modify instead of one per token
+        ((LdapProvisioning) prov).modifyEphemeralAttrsInLdap(acct, attrs);
     }
 
     //remove the token from LDAP (token will be invalid for cookie-based auth after that
@@ -397,6 +462,9 @@ public class ZimbraAuthToken extends AuthToken implements Cloneable {
                      * was generated by another server, therefore reload the
                      * object and check one more time.
                      */
+                    if (!shouldReloadFor(acct.getId())) {
+                        return false;
+                    }
                     prov.reload(acct);
                     return isRegisteredInternal(acct);
                 }
@@ -406,6 +474,32 @@ public class ZimbraAuthToken extends AuthToken implements Cloneable {
         }
 
         return false;
+    }
+
+    private static final Map<String, Long> LAST_RELOAD = new java.util.concurrent.ConcurrentHashMap<String, Long>();
+
+    /**
+     * A token missing from the cached account triggers a full reload from the
+     * LDAP master. Allow that at most once per token per LC
+     * zimbra_authtoken_reload_interval_ms, so a client replaying a dead token
+     * cannot hammer the master (0 = reload every time, legacy).
+     */
+    private boolean shouldReloadFor(String accountId) {
+        long interval = LC.zimbra_authtoken_reload_interval_ms.longValue();
+        if (interval <= 0) {
+            return true;
+        }
+        String key = accountId + ":" + properties.getTokenID();
+        long now = System.currentTimeMillis();
+        Long last = LAST_RELOAD.get(key);
+        if (last != null && now - last < interval) {
+            return false;
+        }
+        if (LAST_RELOAD.size() > 50000) {
+            LAST_RELOAD.clear(); // ponytail: crude bound, LRU if memory matters
+        }
+        LAST_RELOAD.put(key, now);
+        return true;
     }
 
     private boolean isRegisteredInternal(Account acct) throws ServiceException {
@@ -546,7 +640,7 @@ public class ZimbraAuthToken extends AuthToken implements Cloneable {
      * Cached encoded string is also reset as the due to change in TokenID.
      */
     public void resetTokenId() {
-         properties.setTokenID(new Random().nextInt(Integer.MAX_VALUE-1) + 1);
+         properties.setTokenID(AuthTokenProperties.RANDOM.nextInt(Integer.MAX_VALUE-1) + 1);
          properties.setEncoded(null);
          this.register();
     }

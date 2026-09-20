@@ -25,10 +25,13 @@ package com.zimbra.cs.account;
 
 import java.security.SecureRandom;
 import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.commons.codec.DecoderException;
 import org.apache.commons.codec.binary.Hex;
 
+import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.service.ServiceException;
 
 /**
@@ -40,7 +43,8 @@ public class AuthTokenKey {
     private byte[] mKey;
     private long mVersion;
     private long mCreated;
-    private static HashMap<String, AuthTokenKey> mCache = new HashMap<String, AuthTokenKey>();
+    private static final Map<String, AuthTokenKey> mCache = new ConcurrentHashMap<String, AuthTokenKey>();
+    private static volatile long sLastForcedRefresh = 0;
     private static AuthTokenKey sLatestKey;
     
     public byte[] getKey() {
@@ -117,9 +121,15 @@ public class AuthTokenKey {
         
         key = mCache.get(version);
 
-        // still null, force config reload from LDAP
-        if (key == null) 
-            refresh(true);
+        // still null, force config reload from LDAP (throttled: unknown/forged
+        // versions must not turn into a master read per request)
+        if (key == null) {
+            long now = System.currentTimeMillis();
+            if (now - sLastForcedRefresh >= LC.zimbra_authtokenkey_refresh_interval_ms.longValue()) {
+                sLastForcedRefresh = now;
+                refresh(true);
+            }
+        }
         key = mCache.get(version);
         
         // return it, even if null

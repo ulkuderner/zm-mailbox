@@ -2,11 +2,15 @@ package com.zimbra.cs.ephemeral;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 
 import com.google.common.base.Joiner;
+import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.service.ServiceException;
+import com.zimbra.common.util.MapUtil;
 import com.zimbra.common.util.ZimbraLog;
 
 /**
@@ -32,6 +36,11 @@ public class DynamicResultsHelper {
     private boolean broadKeyMatch = false;
     private List<String> valuesToDelete = new ArrayList<String>(); //values that cannot be decoded
     private DeletionCallback deletionCallback;
+    private String locationId;
+    // (location|key|value) -> last delete attempt; an undecodable value whose delete
+    // failed (errors are swallowed) must not trigger a new LDAP modify on every get/has
+    private static final Map<String, Long> BAD_VALUE_ATTEMPTS =
+            Collections.synchronizedMap(MapUtil.<String, Long>newLruMap(10000));
 
     public DynamicResultsHelper(EphemeralKey key, EphemeralLocation target, AttributeEncoder encoder, DeletionCallback deletionCallback) {
         this(key, target, encoder, deletionCallback, false);
@@ -45,6 +54,16 @@ public class DynamicResultsHelper {
         this.encodedKey = encoder.encodeKey(key, target);
         this.broadKeyMatch = broadKeyMatch;
         this.deletionCallback = deletionCallback;
+        this.locationId = target == null ? "" : Joiner.on("/").useForNull("").join(target.getLocation());
+    }
+
+    private boolean recentlyAttempted(String encodedValue) {
+        long retry = LC.zimbra_ephemeral_bad_value_retry_ms.longValue();
+        if (retry <= 0) {
+            return false;
+        }
+        Long last = BAD_VALUE_ATTEMPTS.get(locationId + "|" + encodedKey + "|" + encodedValue);
+        return last != null && System.currentTimeMillis() - last < retry;
     }
 
     public boolean filterValue(String encodedValue) throws ServiceException {
@@ -53,7 +72,9 @@ public class DynamicResultsHelper {
         } catch (ServiceException e) {
             if (e.getCode().equals(ServiceException.PARSE_ERROR)) {
                 //cannot decode value, flag for deletion
-                valuesToDelete.add(encodedValue);
+                if (!recentlyAttempted(encodedValue)) {
+                    valuesToDelete.add(encodedValue);
+                }
                 return false;
             } else {
                 throw e;
@@ -140,6 +161,10 @@ public class DynamicResultsHelper {
 
     private void deleteBadValues() {
         if (!valuesToDelete.isEmpty()) {
+            long now = System.currentTimeMillis();
+            for (String v : valuesToDelete) {
+                BAD_VALUE_ATTEMPTS.put(locationId + "|" + encodedKey + "|" + v, now);
+            }
             try {
                 if (deletionCallback != null) {
                     ZimbraLog.ephemeral.debug("deleting unparseable values %s for key %s", Joiner.on(", ").join(valuesToDelete), encodedKey);

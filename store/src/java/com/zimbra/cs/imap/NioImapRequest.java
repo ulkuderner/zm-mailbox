@@ -21,6 +21,7 @@ import java.io.IOException;
 
 import org.apache.mina.filter.codec.ProtocolDecoderException;
 
+import com.google.common.base.Charsets;
 import com.zimbra.common.service.ServiceException;
 import com.zimbra.common.util.ZimbraLog;
 import com.zimbra.cs.imap.ImapParseException.ImapMaximumSizeExceededException;
@@ -38,7 +39,7 @@ final class NioImapRequest extends ImapRequest {
         if (literal != null) {
             parseLiteral((byte[]) obj);
         } else if (obj instanceof byte[]) {
-            parseCommand(new String((byte []) obj));
+            parseCommand(new String((byte []) obj, Charsets.ISO_8859_1));
         } else {
             parseCommand((String) obj);
         }

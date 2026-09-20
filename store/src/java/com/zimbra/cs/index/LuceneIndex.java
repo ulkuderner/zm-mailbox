@@ -269,8 +269,9 @@ public final class LuceneIndex extends IndexStore {
         }
         long start = System.currentTimeMillis();
         try {
-            try (IndexSearcher searcher = (IndexSearcher) openSearcher()) {
-                searcher.search(new TermQuery(new Term(LuceneFields.L_CONTENT, "zimbra")), 1,
+            // openSearcher() returns the ref-counted IndexSearcherImpl wrapper, never a raw IndexSearcher
+            try (ZimbraIndexSearcher searcher = openSearcher()) {
+                searcher.search(new TermQuery(new Term(LuceneFields.L_CONTENT, "zimbra")), null, 1,
                     new Sort(new SortField(LuceneFields.L_SORT_DATE, SortField.STRING, true)));
             }
         } catch (IOException e) {
@@ -372,8 +373,10 @@ public final class LuceneIndex extends IndexStore {
      * @return A {@link IndexReader} for this index.
      * @throws IOException if opening an {@link IndexReader} failed
      */
-    @Override
-    public synchronized ZimbraIndexSearcher openSearcher() throws IOException {
+    /**
+     * Returns the cached searcher with its reference count incremented, or null if none is cached.
+     */
+    private synchronized IndexSearcherImpl openCachedSearcher() {
         IndexSearcherImpl searcher = null;
         if (mailbox.isGalSyncMailbox()) {
             searcher = GAL_SEARCHER_CACHE.get(mailbox.getId());
@@ -383,39 +386,61 @@ public final class LuceneIndex extends IndexStore {
         if (searcher != null) {
             ZimbraLog.search.debug("CacheHitLuceneSearcher %s", searcher);
             searcher.inc();
+        }
+        return searcher;
+    }
+
+    @Override
+    public ZimbraIndexSearcher openSearcher() throws IOException {
+        IndexSearcherImpl searcher = openCachedSearcher();
+        if (searcher != null) {
             return searcher;
         }
 
+        // block on the global reader throttle without holding this index's monitor, so cache hits and
+        // indexer close() on the same mailbox are not stalled behind other mailboxes' reader opens
         READER_THROTTLE.acquireUninterruptibly();
-        long start = System.currentTimeMillis();
+        boolean throttleOwned = true;
         try {
-            searcher = new IndexSearcherImpl(openIndexReader(true));
-        } catch (IOException e) {
-            // Handle the special case of trying to open a not-yet-created index, by opening for write and immediately
-            // closing. Index directory should get initialized as a result.
-            if (isEmptyDirectory(luceneDirectory.getDirectory())) {
-                // create an empty index
-                IndexWriter writer = new IndexWriter(luceneDirectory,
-                        getWriterConfig().setOpenMode(IndexWriterConfig.OpenMode.CREATE));
-                IOUtil.closeQuietly(writer);
-                searcher = new IndexSearcherImpl(openIndexReader(false));
-            } else {
-                throw e;
+            synchronized (this) {
+                // re-check: another thread may have opened and cached a searcher while we waited
+                searcher = openCachedSearcher();
+                if (searcher != null) {
+                    return searcher;
+                }
+                long start = System.currentTimeMillis();
+                try {
+                    searcher = new IndexSearcherImpl(openIndexReader(true), true);
+                } catch (IOException e) {
+                    // Handle the special case of trying to open a not-yet-created index, by opening for write and immediately
+                    // closing. Index directory should get initialized as a result.
+                    if (isEmptyDirectory(luceneDirectory.getDirectory())) {
+                        // create an empty index
+                        IndexWriter writer = new IndexWriter(luceneDirectory,
+                                getWriterConfig().setOpenMode(IndexWriterConfig.OpenMode.CREATE));
+                        IOUtil.closeQuietly(writer);
+                        searcher = new IndexSearcherImpl(openIndexReader(false), true);
+                    } else {
+                        throw e;
+                    }
+                }
+                // the searcher now owns the permit and releases it on final close()
+                throttleOwned = false;
+
+                ZimbraLog.search.debug("OpenLuceneSearcher %s,elapsed=%d", searcher, System.currentTimeMillis() - start);
+                searcher.inc();
+                if (mailbox.isGalSyncMailbox()) {
+                    IOUtil.closeQuietly(GAL_SEARCHER_CACHE.put(mailbox.getId(), searcher));
+                } else {
+                    SEARCHER_CACHE.asMap().put(mailbox.getId(), searcher);
+                }
+                return searcher;
             }
         } finally {
-            if (searcher == null) {
+            if (throttleOwned) {
                 READER_THROTTLE.release();
             }
         }
-
-        ZimbraLog.search.debug("OpenLuceneSearcher %s,elapsed=%d", searcher, System.currentTimeMillis() - start);
-        searcher.inc();
-        if (mailbox.isGalSyncMailbox()) {
-            IOUtil.closeQuietly(GAL_SEARCHER_CACHE.put(mailbox.getId(), searcher));
-        } else {
-            SEARCHER_CACHE.asMap().put(mailbox.getId(), searcher);
-        }
-        return searcher;
     }
 
     /**
@@ -943,10 +968,18 @@ public final class LuceneIndex extends IndexStore {
         private final AtomicInteger count = new AtomicInteger(1);
         private final IndexSearcher luceneSearcher;
         private final ZimbraIndexReader luceneReader;
+        // true only when the creator acquired a READER_THROTTLE permit for this searcher; readers reopened
+        // via IndexReader.openIfChanged() never acquired one and must not release one
+        private final boolean throttled;
 
         IndexSearcherImpl(IndexReader reader) {
+            this(reader, false);
+        }
+
+        IndexSearcherImpl(IndexReader reader, boolean throttled) {
             luceneSearcher = new IndexSearcher(reader);
             luceneReader = new ZimbraLuceneIndexReader(luceneSearcher.getIndexReader());
+            this.throttled = throttled;
         }
 
         void inc() {
@@ -961,7 +994,9 @@ public final class LuceneIndex extends IndexStore {
                     IOUtil.closeQuietly(luceneSearcher);
                 } finally {
                     IOUtil.closeQuietly(getIndexReader());
-                    READER_THROTTLE.release();
+                    if (throttled) {
+                        READER_THROTTLE.release();
+                    }
                 }
             }
         }

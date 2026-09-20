@@ -2017,6 +2017,10 @@ public class DbMailItem {
             if (rs.next()) {
                 cutoff = rs.getInt(1);
             }
+            rs.close();
+            rs = null;
+            stmt.close();
+            stmt = null;
 
             if (cutoff > 0) {
                 stmt = conn.prepareStatement("DELETE FROM " + getTombstoneTableName(mbox) +
@@ -2034,6 +2038,7 @@ public class DbMailItem {
         } catch (SQLException e) {
             throw ServiceException.FAILURE("purging tombstones with date before " + beforeDate, e);
         } finally {
+            DbPool.closeResults(rs);
             DbPool.closeStatement(stmt);
         }
     }
@@ -3393,13 +3398,15 @@ public class DbMailItem {
         PreparedStatement stmt = null;
         ResultSet rs = null;
         try {
+          for (int i = 0; i < versioned.size(); i += Db.getINClauseBatchSize()) {
+            int batchCount = Math.min(Db.getINClauseBatchSize(), versioned.size() - i);
             stmt = conn.prepareStatement("SELECT mi.id, mi.folder_id, rev.size, rev.mod_content, rev.locator, rev.blob_digest " +
                     " FROM " + getMailItemTableName(mbox, "mi") + ", " + getRevisionTableName(mbox, "rev") +
-                    " WHERE mi.id = rev.item_id AND " + DbUtil.whereIn("mi.id", versioned.size()) +
+                    " WHERE mi.id = rev.item_id AND " + DbUtil.whereIn("mi.id", batchCount) +
                     (DebugConfig.disableMailboxGroups ? "" : " AND mi.mailbox_id = ? AND mi.mailbox_id = rev.mailbox_id"));
             int pos = 1;
-            for (int vid : versioned) {
-                stmt.setInt(pos++, vid);
+            for (int index = i; index < i + batchCount; index++) {
+                stmt.setInt(pos++, versioned.get(index));
             }
             pos = setMailboxId(stmt, mbox, pos);
             rs = stmt.executeQuery();
@@ -3435,6 +3442,11 @@ public class DbMailItem {
                 long revisionSize = rs.getLong(3);
                 info.size += revisionSize;
             }
+            rs.close();
+            rs = null;
+            stmt.close();
+            stmt = null;
+          }
         } catch (SQLException e) {
             throw ServiceException.FAILURE("getting version deletion info for items: " + versioned, e);
         } finally {
@@ -3452,13 +3464,15 @@ public class DbMailItem {
         PreparedStatement stmt = null;
         ResultSet rs = null;
         try {
+          for (int i = 0; i < documents.size(); i += Db.getINClauseBatchSize()) {
+            int count = Math.min(Db.getINClauseBatchSize(), documents.size() - i);
             stmt = conn.prepareStatement("SELECT type, id, uuid " +
                     " FROM " + getMailItemTableName(mbox) +
-                    " WHERE " + DbUtil.whereIn("parent_id", documents.size()) +
+                    " WHERE " + DbUtil.whereIn("parent_id", count) +
                     (DebugConfig.disableMailboxGroups ? "" : " AND mailbox_id = ?"));
             int pos = 1;
-            for (int id : documents) {
-                stmt.setInt(pos++, id);
+            for (int index = i; index < i + count; index++) {
+                stmt.setInt(pos++, documents.get(index));
             }
             pos = setMailboxId(stmt, mbox, pos);
             rs = stmt.executeQuery();
@@ -3468,6 +3482,11 @@ public class DbMailItem {
                 info.itemIds.add(MailItem.Type.of(rs.getByte(1)), rs.getInt(2), Mailbox.ID_FOLDER_COMMENTS,
                         rs.getString(3));
             }
+            rs.close();
+            rs = null;
+            stmt.close();
+            stmt = null;
+          }
         } catch (SQLException e) {
             throw ServiceException.FAILURE("getting Comment deletion info for items: " + documents, e);
         } finally {
@@ -5417,9 +5436,10 @@ public class DbMailItem {
             stmt = conn.prepareStatement("SELECT id FROM " + getMailItemTableName(mbox) +
                     " WHERE " + IN_THIS_MAILBOX_AND + " change_date < ? AND " +
                     Db.getInstance().bitAND("flags", String.valueOf(Flag.BITMASK_DELETED)) + " = " + String.valueOf(Flag.BITMASK_DELETED) +
-                    " limit " + batchSize);
-            setMailboxId(stmt, mbox, 1);
-            stmt.setLong(2, cutOff);
+                    " " + Db.getInstance().limit(batchSize));
+            int pos = 1;
+            pos = setMailboxId(stmt, mbox, pos);
+            stmt.setLong(pos++, cutOff);
             rs = stmt.executeQuery();
             while (rs.next()) {
                 imapDeletedItems.add(rs.getInt("id"));
@@ -5427,8 +5447,8 @@ public class DbMailItem {
         } catch (SQLException sqle) {
             throw ServiceException.FAILURE("error while fetching imap deleted items", sqle);
         } finally {
-            conn.closeQuietly(rs);
-            conn.closeQuietly(stmt);
+            DbPool.closeResults(rs);
+            DbPool.closeStatement(stmt);
             DbPool.quietClose(conn);
         }
         return imapDeletedItems;

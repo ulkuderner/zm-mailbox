@@ -159,6 +159,11 @@ public class MailboxManager {
      */
     private MailboxMap cache;
 
+    /** Per-account locks serializing mailbox creation, so the DB work of createMailbox() does not run under the
+     *  global manager monitor (which every getMailboxById() cache lookup needs). Entries are never removed:
+     *  one small Object per account created during this process lifetime. */
+    private final ConcurrentHashMap<String, Object> createLocks = new ConcurrentHashMap<String, Object>();
+
     public MailboxManager() throws ServiceException {
         DbConnection conn = null;
         synchronized (this) {
@@ -524,12 +529,11 @@ public class MailboxManager {
             //case here where mailbox was unloaded (due to memory pressure or similar) but
             //it was in maintenance before so needs to be in maintenance now that it is reloaded
             MailboxMaintenance oldMaint = maintenanceLocks.get(mbox.getAccountId());
-            MailboxMaintenance maint = null;
-            synchronized (mbox) {
-                maint = mbox.beginMaintenance();
-                synchronized (this) {
-                    cache.put(mailboxId, maint);
-                }
+            // do not nest the manager monitor inside the mailbox monitor: endMaintenance() takes them in the
+            // opposite order (manager monitor -> mbox.endMaintenance() which is synchronized on the mailbox)
+            MailboxMaintenance maint = mbox.beginMaintenance();
+            synchronized (this) {
+                cache.put(mailboxId, maint);
             }
             if (oldMaint.isNestedAllowed()) {
                 maint.setNestedAllowed(true);
@@ -660,6 +664,7 @@ public class MailboxManager {
         Preconditions.checkNotNull(maintenance);
 
         Mailbox availableMailbox = null;
+        Mailbox purgeMailbox = null;
 
         synchronized (this) {
             Object obj = cache.get(maintenance.getMailboxId());
@@ -679,13 +684,11 @@ public class MailboxManager {
                     assert(maintenance == mbox.getMaintenance() || mbox.getMaintenance() == null); // restore case
 
                     if (removeFromCache) {
-                        mbox.purge(MailItem.Type.UNKNOWN);
                         // We're going to let the Mailbox drop out of the cache and eventually get GC'd.
-                        // Some immediate cleanup is necessary though.
-                        IndexStore index = mbox.index.getIndexStore();
-                        if (index != null) {
-                            index.evict();
-                        }
+                        // Some immediate cleanup is necessary though; it is done below, outside the manager
+                        // monitor, because purge() takes the mailbox lock and beginMaintenance() takes the
+                        // mailbox lock before the manager monitor.
+                        purgeMailbox = mbox;
                         // Note: mbox is left in maintenance mode.
                     } else {
                         if (mbox.endMaintenance(success)) {
@@ -704,6 +707,14 @@ public class MailboxManager {
                     mbox.endMaintenance(success);
                 }
                 maintenance.markUnavailable();
+            }
+        }
+
+        if (purgeMailbox != null) {
+            purgeMailbox.purge(MailItem.Type.UNKNOWN);
+            IndexStore index = purgeMailbox.index.getIndexStore();
+            if (index != null) {
+                index.evict();
             }
         }
 
@@ -846,9 +857,19 @@ public class MailboxManager {
                 return getMailboxById(mailboxKey);
 
             boolean isGalSyncAccount = AccountUtil.isGalSyncAccount(account);
-            synchronized (this) {
+            String accountKey = account.getId().toLowerCase();
+            Object createLock = createLocks.computeIfAbsent(accountKey, new java.util.function.Function<String, Object>() {
+                @Override
+                public Object apply(String key) {
+                    return new Object();
+                }
+            });
+            // serialize per account, not server-wide: only the cache/map updates take the manager monitor
+            synchronized (createLock) {
                 // check to make sure the mailbox doesn't already exist
-                mailboxKey = mailboxIds.get(account.getId().toLowerCase());
+                synchronized (this) {
+                    mailboxKey = mailboxIds.get(accountKey);
+                }
                 if (mailboxKey != null)
                     continue;
                 // check if the mailbox is created by other server after this server's startup
@@ -876,7 +897,7 @@ public class MailboxManager {
         return mbox;
     }
 
-    private synchronized Mailbox createMailboxInternal(OperationContext octxt, Account account, boolean isGalSyncAccount) throws ServiceException {
+    private Mailbox createMailboxInternal(OperationContext octxt, Account account, boolean isGalSyncAccount) throws ServiceException {
         CreateMailbox redoRecorder = new CreateMailbox(account.getId());
 
         Mailbox mbox = null;
@@ -918,8 +939,10 @@ public class MailboxManager {
             }
 
             // cache the accountID-to-mailboxID and mailboxID-to-Mailbox relationships
-            cacheAccount(data.accountId, data.id);
-            cacheMailbox(mbox);
+            synchronized (this) {
+                cacheAccount(data.accountId, data.id);
+                cacheMailbox(mbox);
+            }
             redoRecorder.setMailboxId(mbox.getId());
 
             success = true;

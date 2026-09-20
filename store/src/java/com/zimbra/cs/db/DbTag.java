@@ -465,29 +465,40 @@ public final class DbTag {
         }
     }
 
-    // FIXME: optimize into single query
     static void addTaggedItemEntries(Mailbox mbox, int tagId, List<Integer> itemIds) throws ServiceException {
         if (tagId < 0 && !Mailbox.REIFIED_FLAGS.contains(tagId))
+            return;
+        if (itemIds == null || itemIds.isEmpty())
             return;
 
         DbConnection conn = mbox.getOperationConnection();
         PreparedStatement stmt = null;
 
         String command = Db.supports(Db.Capability.REPLACE_INTO) ? "REPLACE" : "INSERT";
-        for (int itemId : itemIds) {
-            try {
-                stmt = conn.prepareStatement(command + " INTO " + getTaggedItemTableName(mbox) +
-                        "(" + DbMailItem.MAILBOX_ID + "tag_id, item_id) VALUES (" + DbMailItem.MAILBOX_ID_VALUE + "?, ?)");
+        try {
+            // single prepared statement, one JDBC batch per IN-clause-sized chunk (portable across Db impls)
+            stmt = conn.prepareStatement(command + " INTO " + getTaggedItemTableName(mbox) +
+                    "(" + DbMailItem.MAILBOX_ID + "tag_id, item_id) VALUES (" + DbMailItem.MAILBOX_ID_VALUE + "?, ?)");
+            int batchSize = Db.getINClauseBatchSize();
+            int pending = 0;
+            for (int itemId : itemIds) {
                 int pos = 1;
                 pos = DbMailItem.setMailboxId(stmt, mbox, pos);
                 stmt.setInt(pos++, tagId);
                 stmt.setInt(pos++, itemId);
-                stmt.executeUpdate();
-            } catch (SQLException e) {
-                throw ServiceException.FAILURE("adding TAGGED_ITEM entries for tag: " + tagId + ", item: " + itemId, e);
-            } finally {
-                DbPool.closeStatement(stmt);
+                stmt.addBatch();
+                if (++pending >= batchSize) {
+                    stmt.executeBatch();
+                    pending = 0;
+                }
             }
+            if (pending > 0) {
+                stmt.executeBatch();
+            }
+        } catch (SQLException e) {
+            throw ServiceException.FAILURE("adding TAGGED_ITEM entries for tag: " + tagId + ", items: " + DbMailItem.getIdListForLogging(itemIds), e);
+        } finally {
+            DbPool.closeStatement(stmt);
         }
     }
 

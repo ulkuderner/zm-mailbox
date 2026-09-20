@@ -287,7 +287,7 @@ public final class LuceneQueryOperation extends QueryOperation {
         searcher = null;
     }
 
-    private void fetchFirstResults(int initialChunkSize) {
+    private void fetchFirstResults(int initialChunkSize) throws ServiceException {
         if (!haveRunSearch) {
             assert(curHitNo == 0);
             topDocsLen = 3 * initialChunkSize;
@@ -301,7 +301,7 @@ public final class LuceneQueryOperation extends QueryOperation {
      * Called by a {@link DBQueryOperation} that is wrapping us in a DB-First query plan: gets a chunk of results that
      * it feeds into a SQL query.
      */
-    LuceneResultsChunk getNextResultsChunk(int max) {
+    LuceneResultsChunk getNextResultsChunk(int max) throws ServiceException {
         if (!haveRunSearch) {
             fetchFirstResults(max);
         }
@@ -376,7 +376,7 @@ public final class LuceneQueryOperation extends QueryOperation {
     /**
      * Execute the actual search via Lucene
      */
-    private void runSearch() {
+    private void runSearch() throws ServiceException {
         haveRunSearch = true;
 
         if (searcher == null) { // this can happen if the Searcher couldn't be opened, e.g. index does not exist
@@ -407,6 +407,8 @@ public final class LuceneQueryOperation extends QueryOperation {
             IOUtil.closeQuietly(searcher);
             searcher = null;
             hits = null;
+            // do not silently return an empty result set for an index I/O failure
+            throw ServiceException.FAILURE("text index search failed: " + luceneQuery, e);
         }
     }
 

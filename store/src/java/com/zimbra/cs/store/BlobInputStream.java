@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 
 import javax.mail.internet.SharedInputStream;
 
@@ -315,8 +316,9 @@ implements SharedInputStream, InputStreamSource {
                 if (numReadIntoBuffer <= 0) {
                     return -1;
                 }
-                System.arraycopy(mBuf, 0, b, off, len);
-                numRead = len;
+                // fillBuffer may return fewer bytes than requested (short read / EOF)
+                numRead = Math.min(len, numReadIntoBuffer);
+                System.arraycopy(mBuf, 0, b, off, numRead);
             }
         }
         if (numRead > 0) {
@@ -391,13 +393,11 @@ implements SharedInputStream, InputStreamSource {
             end += mStart;
         }
 
-        BlobInputStream newStream = null;
         try {
-            newStream = initializeSubStream(null, mRawSize, start, end, this);
+            return initializeSubStream(null, mRawSize, start, end, this);
         } catch (IOException e) {
-            sLog.warn("Unable to create substream for blob '%s'", getRootFilePath(), e);
+            // returning null here makes JavaMail NPE far away from the real cause
+            throw new UncheckedIOException("Unable to create substream for blob '" + getRootFilePath() + "'", e);
         }
-
-        return newStream;
     }
 }

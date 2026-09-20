@@ -150,10 +150,14 @@ public class FileDescriptorCache
 
         synchronized (this) {
             sharedFile = mCache.get(path);
+            if (sharedFile != null) {
+                // register the reader before releasing the cache lock so a concurrent remove()
+                // sees a reader and parks the file in the inactive cache instead of closing it
+                sharedFile.aboutToRead();
+            }
         }
         if (sharedFile != null) {
             sLog.debug("Found existing file descriptor for %s, rawSize=%d.", path, rawSize);
-            sharedFile.aboutToRead();
             mHitRate.increment(100);
             return sharedFile;
         }
@@ -191,8 +195,8 @@ public class FileDescriptorCache
                 sLog.debug("Caching file descriptor: path=%s, sharedFile=%s", path, sharedFile);
                 mCache.put(path, sharedFile);
             }
+            sharedFile.aboutToRead();
         }
-        sharedFile.aboutToRead();
         pruneIfNecessary();
 
         return sharedFile;

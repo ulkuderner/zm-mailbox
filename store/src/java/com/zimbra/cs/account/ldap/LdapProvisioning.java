@@ -266,7 +266,7 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
 
     private final UnmodifiableBloomFilter<String> commonPasswordFilter;
 
-    private LdapConfig cachedGlobalConfig = null;
+    private volatile LdapConfig cachedGlobalConfig = null;
     private GlobalGrant cachedGlobalGrant = null;
     private static final Random sPoolRandom = new Random();
     private final Groups allDLs; // email addresses of all distribution lists on the system
@@ -719,12 +719,14 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
             throw ServiceException.FAILURE("unable to modify attrs on null Entry", null);
         }
         ZLdapContext zlc = initZlc;
+        boolean modified = false;
         try {
             if (zlc == null) {
                 zlc = LdapClient.getContext(LdapServerType.MASTER,
                         LdapUsage.modifyEntryfromEntryType(entry.getEntryType()));
             }
             helper.modifyAttrs(zlc, ((LdapEntry)entry).getDN(), attrs, entry);
+            modified = true;
         } catch (LdapInvalidAttrNameException e) {
             throw AccountServiceException.INVALID_ATTR_NAME(
                     "invalid attr name: " + e.getMessage(), e);
@@ -735,12 +737,63 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
             throw ServiceException.FAILURE("unable to modify attrs: " + e.getMessage(), e);
         } finally {
             if (zlc != null) {
-                refreshEntry(entry, zlc);
+                if (!(modified && applyEphemeralChangeLocally(entry, attrs))) {
+                    refreshEntry(entry, zlc);
+                }
             }
             if (initZlc == null) {
                 LdapClient.closeContext(zlc);
             }
         }
+    }
+
+    /**
+     * For a modification that only adds/removes values of ephemeral attributes
+     * (auth tokens etc.), patch the cached entry in place instead of re-reading
+     * the whole entry from the LDAP master. Returns false when the change is not
+     * of that shape, so the caller falls back to refreshEntry.
+     */
+    private boolean applyEphemeralChangeLocally(Entry entry, Map<String, ? extends Object> attrs) {
+        if (!LC.zimbra_ldap_ephemeral_skip_refresh.booleanValue() || attrs.isEmpty()) {
+            return false;
+        }
+        AttributeManager am;
+        try {
+            am = AttributeManager.getInstance();
+        } catch (ServiceException e) {
+            return false;
+        }
+        for (Map.Entry<String, ? extends Object> e : attrs.entrySet()) {
+            String key = e.getKey();
+            if (key.length() < 2 || (key.charAt(0) != '+' && key.charAt(0) != '-')
+                    || !am.isEphemeral(key.substring(1))) {
+                return false;
+            }
+            Object v = e.getValue();
+            if (!(v instanceof String || v instanceof String[] || v instanceof Collection)) {
+                return false;
+            }
+        }
+        for (Map.Entry<String, ? extends Object> e : attrs.entrySet()) {
+            String key = e.getKey();
+            boolean add = key.charAt(0) == '+';
+            String name = key.substring(1);
+            Object v = e.getValue();
+            if (v instanceof String) {
+                entry.updateCachedMultiAttrValue(name, (String) v, add);
+            } else if (v instanceof String[]) {
+                for (String s : (String[]) v) {
+                    entry.updateCachedMultiAttrValue(name, s, add);
+                }
+            } else {
+                for (Object o : (Collection<?>) v) {
+                    if (o != null) {
+                        entry.updateCachedMultiAttrValue(name, o.toString(), add);
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     private void setLdapPassword(Entry entry, ZLdapContext initZlc, String newPassword)
@@ -904,24 +957,31 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
     }
 
     @Override
-    public synchronized Config getConfig() throws ServiceException
+    public Config getConfig() throws ServiceException
     {
-        if (cachedGlobalConfig == null) {
-            String configDn = mDIT.configDN();
-            try {
-                ZAttributes attrs = helper.getAttributes(LdapUsage.GET_GLOBALCONFIG, configDn);
-                LdapConfig config = new LdapConfig(configDn, attrs, this);
-
-                if (useCache) {
-                    cachedGlobalConfig = config;
-                } else {
-                    return config;
-                }
-            } catch (ServiceException e) {
-                throw ServiceException.FAILURE("unable to get config", e);
-            }
+        // double-checked locking on a volatile: hot path is lock-free
+        LdapConfig cached = cachedGlobalConfig;
+        if (cached != null) {
+            return cached;
         }
-        return cachedGlobalConfig;
+        synchronized (this) {
+            if (cachedGlobalConfig == null) {
+                String configDn = mDIT.configDN();
+                try {
+                    ZAttributes attrs = helper.getAttributes(LdapUsage.GET_GLOBALCONFIG, configDn);
+                    LdapConfig config = new LdapConfig(configDn, attrs, this);
+
+                    if (useCache) {
+                        cachedGlobalConfig = config;
+                    } else {
+                        return config;
+                    }
+                } catch (ServiceException e) {
+                    throw ServiceException.FAILURE("unable to get config", e);
+                }
+            }
+            return cachedGlobalConfig;
+        }
     }
 
     @Override
@@ -5875,6 +5935,10 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
     private void verifyPassword(Account acct, String password, AuthMechanism authMech,
             Map<String, Object> authCtxt)
     throws ServiceException {
+        if (LC.zimbra_ldap_verifypassword_narrow_lock.booleanValue()) {
+            verifyPasswordNarrowLock(acct, password, authMech, authCtxt);
+            return;
+        }
         synchronized (acct) {
             //Checking alias login allowed or not
             if (authCtxt != null && authCtxt.get(AuthContext.AC_ACCOUNT_NAME_PASSEDIN) != null) {
@@ -5906,6 +5970,59 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
                 // re-throw original exception
                 throw e;
             }
+        }
+    }
+
+    /**
+     * Same contract as the synchronized block in verifyPassword, but the bind
+     * (network round trip, possibly external auth) runs outside the per-account
+     * lock; only the lockout read-modify-write is serialized. The policy object
+     * is built inside the lock so it sees the counters written by the previous
+     * holder (modifyAttrs refreshes the cached entry).
+     */
+    private void verifyPasswordNarrowLock(Account acct, String password, AuthMechanism authMech,
+            Map<String, Object> authCtxt)
+    throws ServiceException {
+        if (authCtxt != null && authCtxt.get(AuthContext.AC_ACCOUNT_NAME_PASSEDIN) != null) {
+            String accountNamePassedIn = (String) authCtxt.get(AuthContext.AC_ACCOUNT_NAME_PASSEDIN);
+            AccountUtil.checkAliasLoginAllowed(acct, accountNamePassedIn);
+        }
+        boolean lockedOut = new LdapLockoutPolicy(this, acct).isLockedOut() && !isRecoveryCodeBasedAuth(authCtxt);
+        ServiceException failure = null;
+        try {
+            verifyPasswordInternal(acct, password, authMech, authCtxt);
+        } catch (AccountServiceException e) {
+            failure = e;
+        } catch (ServiceException e) {
+            if (!lockedOut) {
+                throw e;
+            }
+            failure = e;
+        }
+        synchronized (acct) {
+            LdapLockoutPolicy lockoutPolicy = new LdapLockoutPolicy(this, acct);
+            if (lockedOut) {
+                if (failure != null) {
+                    lockoutPolicy.failedLogin();
+                }
+                throw AuthFailedServiceException.AUTH_FAILED(acct.getName(),
+                        AuthMechanism.namePassedIn(authCtxt), "account lockout");
+            }
+            if (failure == null) {
+                if (lockoutPolicy.isLockedOut() && !isRecoveryCodeBasedAuth(authCtxt)) {
+                    // locked by a concurrent failure while our bind was in flight
+                    throw AuthFailedServiceException.AUTH_FAILED(acct.getName(),
+                            AuthMechanism.namePassedIn(authCtxt), "account lockout");
+                }
+                lockoutPolicy.successfulLogin();
+                return;
+            }
+            String protocol = null;
+            if (authCtxt != null && authCtxt.get(AuthContext.AC_PROTOCOL) != null) {
+                protocol = authCtxt.get(AuthContext.AC_PROTOCOL).toString();
+            }
+            lockoutPolicy.failedLogin(protocol, password);
+            throw failure;
         }
     }
 

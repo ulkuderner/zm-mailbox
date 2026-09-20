@@ -76,6 +76,8 @@ public class FileUtil {
             while ((byteRead = fin.read(buf)) != -1) {
                 fout.write(buf, 0, byteRead);
             }
+            // write the gzip trailer before fsync, otherwise the synced file is truncated
+            fout.finish();
             if (sync)
                 fos.getChannel().force(true);
             isComplete = true;

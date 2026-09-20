@@ -398,14 +398,9 @@ public class ZimbraLmtpBackend implements LmtpBackend {
                 throw new UnrecoverableLmtpException("Error in storing incoming message", ioe);
             }
 
-            // creating blob for EEW
-            try {
-                if (inEEW != null) {
-                    blobEEW = StoreManager.getInstance().storeIncoming(inEEW);
-                }
-            } catch (IOException e) {
-                ZimbraLog.lmtp.warn("failed to create blob for EEW", e);
-            }
+            // EEW blob is already created (and tracked in eewMessageMap) in the
+            // recipient loop above; the stream was consumed there, so a second
+            // storeIncoming(inEEW) would only produce an empty, untracked blob.
 
             if (validator != null && !validator.isValid()) {
                 try {
@@ -468,16 +463,16 @@ public class ZimbraLmtpBackend implements LmtpBackend {
                 }
             }
             // deleting blob for EEW
-                if (eewMessageMap != null) {
-                    eewMessageMap.values().forEach(b -> {
-                        try {
-                            StoreManager.getInstance().delete(b);
-                        } catch (IOException e) {
-                            throw new RuntimeException(e);
-                        }
-                    });
-                    eewMessageMap.clear();
+                for (Blob b : eewMessageMap.values()) {
+                    try {
+                        StoreManager.getInstance().delete(b);
+                    } catch (IOException e) {
+                        // never throw from finally: it would mask the real delivery
+                        // outcome and stop cleanup of the remaining EEW blobs
+                        ZimbraLog.lmtp.warn("Error in deleting EEW blob %s", b, e);
+                    }
                 }
+                eewMessageMap.clear();
 
         }
     }

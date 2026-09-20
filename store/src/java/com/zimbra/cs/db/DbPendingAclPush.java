@@ -55,8 +55,12 @@ public class DbPendingAclPush {
             stmt.setInt(1, mbox.getId());
             stmt.setInt(2, itemId);
             ResultSet rs = stmt.executeQuery();
+            boolean exists = rs.next();
+            rs.close();
+            stmt.close();
+            stmt = null;
             
-			if (rs.next()) {
+			if (exists) {
 				stmt = conn.prepareStatement("UPDATE " + TABLE_PENDING_ACL_PUSH
 						+ " SET date = ? WHERE mailbox_id = ? AND item_id = ?");
 

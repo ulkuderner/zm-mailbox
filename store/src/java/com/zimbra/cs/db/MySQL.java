@@ -237,12 +237,11 @@ public class MySQL extends Db {
                 dropStmt = conn.prepareStatement(sDropTable);
                 createStmt.executeUpdate();
                 dropStmt.executeUpdate();
+                conn.commit();
                 success = true;
             } finally {
                 DbPool.quietCloseStatement(createStmt);
                 DbPool.quietCloseStatement(dropStmt);
-                if (conn != null)
-                    conn.commit();
                 DbPool.quietClose(conn);
             }
         } catch (SQLException e) {

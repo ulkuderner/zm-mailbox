@@ -20,6 +20,7 @@ package com.zimbra.cs.service.mail;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -175,16 +176,22 @@ public final class SearchConv extends Search {
             // we might return from conv. NULL means no ZimbraHit presumably b/c the message didn't match the search.
             // Note that the match for msgs[i] is matched[i-offset]!!!!
             ZimbraHit[] matched = new ZimbraHit[size];
+            // we only bother checking the messages between offset and offset + size,
+            // since only they are getting returned.
+            Map<ItemId, Integer> slotById = new HashMap<ItemId, Integer>(size * 2);
+            for (int i = offset; i < offset + size; i++) {
+                slotById.put(new ItemId(msgs.get(i)), i - offset);
+            }
+            int matchCount = 0;
             // For each hit, see if the hit message is in this conv (msgs).
-            while (results.hasNext()) {
+            while (matchCount < size && results.hasNext()) {
                 ZimbraHit hit = results.getNext();
-                // we only bother checking the messages between offset and offset + size,
-                // since only they are getting returned.
-                for (int i = offset; i < offset + size; i++) {
-                    if (hit.getParsedItemID().equals(new ItemId(msgs.get(i)))) {
-                        matched[i - offset] = hit;
-                        break;
+                Integer slot = slotById.get(hit.getParsedItemID());
+                if (slot != null) {
+                    if (matched[slot] == null) {
+                        matchCount++;
                     }
+                    matched[slot] = hit;
                 }
             }
             ExpandResults expand = params.getInlineRule();
@@ -197,7 +204,7 @@ public final class SearchConv extends Search {
             // the MATCHED entry into the result
             boolean [] expandMsgs = determineExpandedMessages(expand, matched, msgs, conv, offset, size);
             for (int i = offset; i < offset + size; i++) {
-                boolean expandMsg = expandMsgs[i];
+                boolean expandMsg = expandMsgs[i - offset];
                 if (matched[i - offset] != null) {
                     resp.add(matched[i - offset],expandMsg);
                 } else {

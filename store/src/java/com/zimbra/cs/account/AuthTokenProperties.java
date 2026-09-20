@@ -16,8 +16,8 @@
  */
 package com.zimbra.cs.account;
 
+import java.security.SecureRandom;
 import java.util.Map;
-import java.util.Random;
 
 import com.zimbra.common.service.ServiceException;
 import com.zimbra.common.util.ZimbraLog;
@@ -25,6 +25,8 @@ import com.zimbra.cs.account.AuthToken.Usage;
 import com.zimbra.cs.account.auth.AuthMechanism.AuthMech;
 
 public class AuthTokenProperties implements Cloneable {
+    // shared CSPRNG: token ids must not be predictable
+    static final SecureRandom RANDOM = new SecureRandom();
 
     public static final String C_TYPE_ZIMBRA_USER = "zimbra";
     public static final String C_TYPE_EXTERNAL_USER = "external";
@@ -90,7 +92,7 @@ public class AuthTokenProperties implements Cloneable {
         this.authMech = authMech;
         this.usage = usage;
         encoded = null;
-        tokenID = new Random().nextInt(Integer.MAX_VALUE-1) + 1;
+        tokenID = RANDOM.nextInt(Integer.MAX_VALUE-1) + 1;
     }
 
     //Zimbra Mobile Gateway (zmgApp) has been removed from the product as part of ZBUG-3249, however this Java signature is needed to compile zm-mailbox
@@ -100,7 +102,7 @@ public class AuthTokenProperties implements Cloneable {
         externalUserEmail = externalEmail == null ? "public" : externalEmail;
         this.digest = digest != null ? digest : AuthToken.generateDigest(externalEmail, pass);
         this.type = C_TYPE_EXTERNAL_USER;
-        tokenID = new Random().nextInt(Integer.MAX_VALUE-1) + 1;
+        tokenID = RANDOM.nextInt(Integer.MAX_VALUE-1) + 1;
         try {
             Account acct = Provisioning.getInstance().getAccountById(accountId);
             if (acct != null) {

@@ -740,7 +740,9 @@ public class DBQueryOperation extends QueryOperation {
                     while (hasMore) {
                         luceneChunk = luceneOp.getNextResultsChunk(MAX_HITS_PER_CHUNK*3);
                         Set<Integer> indexIds = luceneChunk.getIndexIds();
-                        if (indexIds.size() < MAX_HITS_PER_CHUNK*3) {
+                        // the chunk is filled by document count (several docs may share one index id),
+                        // so compare the same measure the producer used, not the unique id count
+                        if (luceneChunk.size() < MAX_HITS_PER_CHUNK*3) {
                             hasMore = false;
                         }
                         for (int indexId : indexIds) {

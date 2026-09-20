@@ -36,6 +36,7 @@ public class TimeoutMap<K, V> implements Map<K, V> {
     private long timeoutMillis;
     private Map<K, V> map = new HashMap<K, V>();
     private Map<Long, K> timestamps = new TreeMap<Long, K>();
+    private Map<K, Long> keyTimestamps = new HashMap<K, Long>(); // reverse index: key -> its timestamp
     private long lastTimestamp = 0;
 
     public TimeoutMap(long timeoutMillis) {
@@ -72,25 +73,41 @@ public class TimeoutMap<K, V> implements Map<K, V> {
 
     public V put(K key, V value) {
         prune();
-        timestamps.put(getTimestamp(), key);
+        touch(key);
         return map.put(key, value);
     }
 
     public V remove(Object key) {
         prune();
+        Long old = keyTimestamps.remove(key);
+        if (old != null) {
+            timestamps.remove(old);
+        }
         return map.remove(key);
     }
 
     public void putAll(Map<? extends K, ? extends V> t) {
         prune();
         for (K key : t.keySet())
-            timestamps.put(getTimestamp(), key);
+            touch(key);
         map.putAll(t);
     }
 
     public void clear() {
         timestamps.clear();
+        keyTimestamps.clear();
         map.clear();
+    }
+
+    /** Assigns a fresh timestamp to key, dropping its previous one so a re-put extends the TTL. */
+    private void touch(K key) {
+        Long old = keyTimestamps.get(key);
+        if (old != null) {
+            timestamps.remove(old);
+        }
+        Long ts = getTimestamp();
+        timestamps.put(ts, key);
+        keyTimestamps.put(key, ts);
     }
 
     public Set<K> keySet() {
@@ -117,7 +134,9 @@ public class TimeoutMap<K, V> implements Map<K, V> {
         while (i.hasNext()) {
             Long timestamp = i.next();
             if (now - timestamp > timeoutMillis) {
-                map.remove(timestamps.get(timestamp));
+                K key = timestamps.get(timestamp);
+                map.remove(key);
+                keyTimestamps.remove(key);
                 i.remove();
             } else {
                 // The timestamp map is sorted, so we know all other timestamps

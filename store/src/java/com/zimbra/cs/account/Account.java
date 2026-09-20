@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
@@ -517,7 +518,26 @@ public class Account extends ZAttrAccount implements GroupedEntry, AliasedEntry 
         return DataSource.encryptData(acctId, plainPassword);
     }
 
+    // accountId -> last purge; purging costs a full LDAP modify of the entry
+    private static final Map<String, Long> LAST_TOKEN_PURGE = new ConcurrentHashMap<String, Long>();
+
+    /**
+     * Purge expired auth tokens at most once per LC zimbra_authtoken_purge_interval_ms
+     * per account (0 = every call, legacy). Called on every token registration.
+     */
     public void cleanExpiredTokens() throws ServiceException {
+        long interval = LC.zimbra_authtoken_purge_interval_ms.longValue();
+        if (interval > 0) {
+            long now = System.currentTimeMillis();
+            Long last = LAST_TOKEN_PURGE.get(getId());
+            if (last != null && now - last < interval) {
+                return;
+            }
+            if (LAST_TOKEN_PURGE.size() > 50000) {
+                LAST_TOKEN_PURGE.clear(); // ponytail: crude bound, LRU if memory matters
+            }
+            LAST_TOKEN_PURGE.put(getId(), now);
+        }
         purgeAuthTokens();
     }
 

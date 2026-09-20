@@ -57,20 +57,30 @@ public class HttpClientUtil {
             cookieStore = state;
         }
         if (proxyConfig != null && proxyConfig.getUsername() != null && proxyConfig.getPassword() != null) {
-            HttpHost proxy = new HttpHost(proxyConfig.getProxyHost(), proxyConfig.getProxyPort());
-            RequestConfig config = RequestConfig.custom().setProxy(proxy).build();
-            UsernamePasswordCredentials credentials = new UsernamePasswordCredentials(proxyConfig.getUsername(), proxyConfig.getPassword());
-            CredentialsProvider credsProvider = new BasicCredentialsProvider();
-            credsProvider.setCredentials(new AuthScope (proxy),credentials);
-            CloseableHttpClient httpClient = HttpClients.custom ()
-                .setDefaultCredentialsProvider (credsProvider)
-                .setDefaultRequestConfig(config)
-                .setDefaultCookieStore(cookieStore)
-                .build ();
-            return httpClient.execute(method);
-
+            // reuse the caller's (pooled) client; proxy + credentials travel with the request context
+            return client.execute(method, proxyContext(method, proxyConfig, cookieStore, context));
         }
         return client.execute(method);
+    }
+
+    /**
+     * Builds a per-request context carrying the authenticated proxy, so the shared pooled client can be
+     * used instead of creating an unbounded, never-closed client (and connection pool) per request.
+     * The request config is copied from the external connection manager defaults so timeouts are kept.
+     */
+    private static HttpClientContext proxyContext(HttpRequestBase method, ProxyHostConfiguration proxyConfig,
+            CookieStore cookieStore, HttpClientContext context) {
+        HttpHost proxy = new HttpHost(proxyConfig.getProxyHost(), proxyConfig.getProxyPort());
+        RequestConfig base = method.getConfig() != null ? method.getConfig()
+                : ZimbraHttpConnectionManager.getExternalHttpConnMgr().getZimbraConnMgrParams().getReqConfig();
+        method.setConfig(RequestConfig.copy(base).setProxy(proxy).build());
+        UsernamePasswordCredentials credentials = new UsernamePasswordCredentials(proxyConfig.getUsername(), proxyConfig.getPassword());
+        CredentialsProvider credsProvider = new BasicCredentialsProvider();
+        credsProvider.setCredentials(new AuthScope(proxy), credentials);
+        HttpClientContext ctx = context != null ? context : HttpClientContext.create();
+        ctx.setCredentialsProvider(credsProvider);
+        ctx.setCookieStore(cookieStore);
+        return ctx;
     }
 
     public static HttpResponse executeMethod(HttpClientBuilder clientBuilder, HttpRequestBase method, BasicCookieStore state, HttpClientContext context) throws HttpException, IOException {
@@ -82,18 +92,7 @@ public class HttpClientUtil {
         }
         CloseableHttpClient httpClient = clientBuilder.build();
         if (proxyConfig != null && proxyConfig.getUsername() != null && proxyConfig.getPassword() != null) {
-            HttpHost proxy = new HttpHost(proxyConfig.getProxyHost(), proxyConfig.getProxyPort());
-            RequestConfig config = RequestConfig.custom().setProxy(proxy).build();
-            UsernamePasswordCredentials credentials = new UsernamePasswordCredentials(proxyConfig.getUsername(), proxyConfig.getPassword());
-            CredentialsProvider credsProvider = new BasicCredentialsProvider();
-            credsProvider.setCredentials(new AuthScope(proxy),credentials);
-            httpClient = clientBuilder
-                .setDefaultCredentialsProvider(credsProvider)
-                .setDefaultRequestConfig(config)
-                .setDefaultCookieStore(cookieStore)
-                .build();
-            return httpClient.execute(method);
-
+            return httpClient.execute(method, proxyContext(method, proxyConfig, cookieStore, context));
         }
         return httpClient.execute(method);
     }

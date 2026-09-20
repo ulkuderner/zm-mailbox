@@ -81,7 +81,9 @@ public class SharedFile {
             seeked = true;
         }
         numRead = mRAF.read(b, off, len);
-        mPos += numRead;
+        if (numRead > 0) {
+            mPos += numRead; // read() returns -1 at EOF; do not move the position backwards
+        }
         
         if (seeked) {
             ZimbraPerf.COUNTER_BLOB_INPUT_STREAM_SEEK_RATE.increment(100);

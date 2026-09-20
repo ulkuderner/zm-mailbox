@@ -393,44 +393,67 @@ abstract class Pop3Handler {
      *   hit end of a line
      */
     private void sendMessage(InputStream is, int maxNumBodyLines) throws IOException {
+        sendMessage(is, maxNumBodyLines, output);
+    }
+
+    /**
+     * Streams a message in POP3 wire format: every line break (CR, LF or CRLF) becomes CRLF, a
+     * leading '.' is doubled (byte-stuffing), the body is cut after maxNumBodyLines lines and the
+     * message is terminated with ".CRLF". Reads and writes in blocks; the byte-level state machine
+     * is the same as the old per-byte loop, only runs of ordinary bytes are written with one call.
+     *
+     * Test: feed "H: v\r\n\r\n.a\nb\r" with maxNumBodyLines=MAX -> "H: v\r\n\r\n..a\r\nb\r\n.\r\n";
+     * with maxNumBodyLines=1 -> "H: v\r\n\r\n..a\r\n.\r\n"; a CRLF split across two read()
+     * chunks must not produce an empty extra line.
+     */
+    static void sendMessage(InputStream is, int maxNumBodyLines, OutputStream output) throws IOException {
         boolean inBody = false;
         int numBodyLines = 0;
 
-        PushbackInputStream stream = new PushbackInputStream(is);
-        int c;
-
         boolean startOfLine = true;
+        boolean skipLF = false; // previous byte was CR: a directly following LF belongs to it
         int lineLength = 0;
+        byte[] buf = new byte[8192];
+        int n;
 
-        while ((c = stream.read()) != -1) {
-            if (c == '\r' || c == '\n') {
-                if (c == '\r') {
-                    int peek = stream.read();
-                    if (peek != '\n' && peek != -1)
-                        stream.unread(peek);
+        outer:
+        while ((n = is.read(buf)) != -1) {
+            int runStart = 0; // first byte not yet written
+            for (int i = 0; i < n; i++) {
+                int c = buf[i] & 0xff;
+                if (c == '\n' && skipLF) {
+                    skipLF = false;
+                    runStart = i + 1;
+                    continue;
                 }
+                skipLF = false;
+                if (c == '\r' || c == '\n') {
+                    output.write(buf, runStart, i - runStart);
+                    runStart = i + 1;
+                    skipLF = (c == '\r');
 
-                if (!inBody) {
-                    if (lineLength == 0)
-                        inBody = true;
-                } else {
-                    numBodyLines++;
-                }
-                startOfLine = true;
-                lineLength = 0;
-                output.write(LINE_SEPARATOR);
+                    if (!inBody) {
+                        if (lineLength == 0)
+                            inBody = true;
+                    } else {
+                        numBodyLines++;
+                    }
+                    startOfLine = true;
+                    lineLength = 0;
+                    output.write(LINE_SEPARATOR);
 
-                if (inBody && numBodyLines >= maxNumBodyLines) {
-                    break;
+                    if (inBody && numBodyLines >= maxNumBodyLines) {
+                        break outer;
+                    }
+                    continue;
+                } else if (c == TERMINATOR_C && startOfLine) {
+                    output.write(c); // we'll end up writing it twice
                 }
-                continue;
-            } else if (c == TERMINATOR_C && startOfLine) {
-                output.write(c); // we'll end up writing it twice
+                if (startOfLine)
+                    startOfLine = false;
+                lineLength++;
             }
-            if (startOfLine)
-                startOfLine = false;
-            lineLength++;
-            output.write(c);
+            output.write(buf, runStart, n - runStart);
         }
         if (lineLength != 0) {
             output.write(LINE_SEPARATOR);
