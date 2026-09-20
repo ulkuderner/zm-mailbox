@@ -1408,7 +1408,9 @@ class ListenAddressesVar extends ProxyConfVar {
     public String format(Object o) throws ProxyConfException {
        Set<String> addresses = (Set<String>)o;
         if (addresses.size() == 0) {
-            return "${web.strict.servername}";
+            // Bos liste: literal ${web.strict.servername} ikinci kez genisletilmez ve nginx -t
+            // "unknown directive" ile duser (domainde zimbraVirtualIPAddress yoksa her kurulum).
+            return "";
         }
         StringBuilder sb = new StringBuilder();
         for (String addr: addresses) {

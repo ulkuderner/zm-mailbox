@@ -98,12 +98,21 @@ public final class ElasticSearchIndex extends IndexStore {
     private final Mailbox mailbox;
     private final String key;
     private final String indexUrl;
+    private final String typeUrl; // base for _search/_count (legacy: index/type/, opensearch2: index/)
+    private final String docUrl;  // base for document GET/POST (legacy: index/type/, opensearch2: index/_doc/)
     private boolean haveMappingInfo = false;
+
+    /** LC zimbra_index_elasticsearch_api: "legacy" (ES 0.90/1.x wire format) or "opensearch2" (ES 7+/OpenSearch 2.x). */
+    private static boolean isOpenSearch2() {
+        return "opensearch2".equalsIgnoreCase(LC.zimbra_index_elasticsearch_api.value());
+    }
 
     private ElasticSearchIndex(Mailbox mbox) {
         this.mailbox = mbox;
         this.key = mailbox.getAccountId();
         this.indexUrl = String.format("%s%s/", LC.zimbra_index_elasticsearch_url_base.value(), key);
+        this.typeUrl = isOpenSearch2() ? indexUrl : String.format("%s%s/", indexUrl, indexType);
+        this.docUrl = isOpenSearch2() ? String.format("%s_doc/", indexUrl) : typeUrl;
     }
 
     private void initializeIndex() {
@@ -199,11 +208,18 @@ public final class ElasticSearchIndex extends IndexStore {
         contactdata.put("stopwords", stopwords);
 
         topLevel.put("mappings", mappings);
+        if (isOpenSearch2()) {
+            // typeless mapping (ES 7+/OpenSearch): no type wrapper, _all removed
+            mappings.put("_source", source);
+            source.put("enabled", false); // save space
+            mappings.put("properties", properties);
+        } else {
         mappings.put(indexType, zimbra);
         zimbra.put("_source", source);
         source.put("enabled", false); // save space
         source.put("_all", false); // save space
         zimbra.put("properties", properties);
+        }
 
         // See ZimbraAnalyzer.tokenStream(String field, Reader reader, Analyzer analyzer)
         // Only ever used via MimeTypeTokenStream
@@ -263,7 +279,11 @@ public final class ElasticSearchIndex extends IndexStore {
             if (type != null) {
                 put("type", type);
             }
+            if (isOpenSearch2()) {
+                fieldInfo.put("store", store);
+            } else {
             put("store", store ? YES : NO);
+            }
         }
         public FieldProperty analyzed() throws JSONException {
             return index(ANALYZED);
@@ -272,6 +292,20 @@ public final class ElasticSearchIndex extends IndexStore {
             return index(NOT_ANALYZED);
         }
         public FieldProperty index(String indexType) throws JSONException {
+            if (isOpenSearch2()) {
+                // ES 5+/OpenSearch: "string" became text (analyzed) / keyword (not analyzed); "index" is boolean
+                if (StringFieldProperty.TYPE_STRING.equals(fieldInfo.optString("type"))) {
+                    boolean analyzed = ANALYZED.equals(indexType);
+                    put("type", analyzed ? "text" : "keyword");
+                    if (analyzed) {
+                        // ponytail: fielddata on every text field so the terms aggregation that replaces
+                        // the _termlist plugin works; bound it with indices.fielddata.cache.size on the cluster
+                        fieldInfo.put("fielddata", true);
+                    }
+                }
+                fieldInfo.put("index", true);
+                return this;
+            }
             put("index", indexType);
             return this;
         }
@@ -331,8 +365,10 @@ public final class ElasticSearchIndex extends IndexStore {
                     ZimbraLog.index.debug("Delete index status ok=%b acknowledged=%b", ok, acknowledged);
                 }
             } else {
-                String error = connector.getStringAtJsonPath(new String[] {"error"});
-                if (error != null && error.startsWith("IndexMissingException")) {
+                String error = isOpenSearch2() ? connector.getStringAtJsonPath(new String[] {"error", "type"})
+                        : connector.getStringAtJsonPath(new String[] {"error"});
+                if (error != null && (error.startsWith("IndexMissingException")
+                        || error.equals("index_not_found_exception"))) {
                     ZimbraLog.index.debug("Unable to delete index for key=%s.  Index is missing", key);
                 } else {
                     ZimbraLog.index.error("Problem deleting index for key=%s error=%s", key, error);
@@ -403,7 +439,9 @@ public final class ElasticSearchIndex extends IndexStore {
 
         public List<String> getIndexes() {
             List<String> indexNames = Lists.newArrayList();
-            String url = String.format("%s%s", LC.zimbra_index_elasticsearch_url_base.value(), "_status");
+            // _status was removed in ES 2.0; _stats has the same "indices" map
+            String url = String.format("%s%s", LC.zimbra_index_elasticsearch_url_base.value(),
+                    isOpenSearch2() ? "_stats" : "_status");
             HttpGet method = new HttpGet(ElasticSearchConnector.actualUrl(url));
             try {
                 ElasticSearchConnector connector = new ElasticSearchConnector();
@@ -567,7 +605,7 @@ public final class ElasticSearchIndex extends IndexStore {
 
             for (IndexDocument doc : docs) {
                 // Note: using automatic ID generation
-                String url = String.format("%s%s/", indexUrl, indexType);
+                String url = docUrl;
                 HttpPost method = new HttpPost(ElasticSearchConnector.actualUrl(url));
                 JSONObject jsonObj = new JSONObject();
                 // doc can be shared by multiple threads if multiple mailboxes are referenced in a single email
@@ -606,8 +644,20 @@ public final class ElasticSearchIndex extends IndexStore {
                 StringBuilder urlBuilder = new StringBuilder()
                 .append(ElasticSearchConnector.actualUrl(url)).append("q=")
                 .append(query);
-                HttpDelete method = new HttpDelete(ElasticSearchConnector.actualUrl(url));
                 try {
+                    HttpRequestBase method;
+                    if (isOpenSearch2()) {
+                        // delete-by-query is POST <index>/_delete_by_query with a query body since ES 5
+                        HttpPost post = new HttpPost(ElasticSearchConnector.actualUrl(
+                                String.format("%s_delete_by_query?conflicts=proceed&refresh=true", indexUrl)));
+                        JSONObject termObj = new JSONObject().put(LuceneFields.L_MAILBOX_BLOB_ID, id.toString());
+                        post.setEntity(new StringEntity(
+                                new JSONObject().put("query", new JSONObject().put("term", termObj)).toString(),
+                                MimeConstants.CT_APPLICATION_JSON, MimeConstants.P_CHARSET_UTF8));
+                        method = post;
+                    } else {
+                        method = new HttpDelete(ElasticSearchConnector.actualUrl(url));
+                    }
                     ElasticSearchConnector connector = new ElasticSearchConnector();
                     int statusCode = connector.executeMethod(method);
                     if (statusCode == HttpStatus.SC_OK) {
@@ -617,6 +667,8 @@ public final class ElasticSearchIndex extends IndexStore {
                     }
                 } catch (IOException e) {
                     ZimbraLog.index.error("Problem deleting documents with id=%d", id);
+                } catch (JSONException e) {
+                    ZimbraLog.index.error("Problem creating delete query for id=%d", id, e);
                 }
             }
         }
@@ -679,23 +731,43 @@ public final class ElasticSearchIndex extends IndexStore {
                 List<BrowseTerm> allValues = Lists.newArrayList();
                 refreshIndexIfNecessary();
                 String url = String.format("%s_termlist/%s", indexUrl, field);
-                HttpGet method = new HttpGet(ElasticSearchConnector.actualUrl(url));
+                HttpRequestBase method = new HttpGet(ElasticSearchConnector.actualUrl(url));
                 try {
+                    if (isOpenSearch2()) {
+                        // no _termlist plugin for OpenSearch: use a terms aggregation ordered by key
+                        url = String.format("%s_search?size=0", indexUrl);
+                        HttpPost post = new HttpPost(ElasticSearchConnector.actualUrl(url));
+                        post.setEntity(new StringEntity(termsAggregationJSON(field, firstTermValue),
+                                MimeConstants.CT_APPLICATION_JSON, MimeConstants.P_CHARSET_UTF8));
+                        method = post;
+                    }
                     ElasticSearchConnector connector = new ElasticSearchConnector();
                     int statusCode = connector.executeMethod(method);
                     if (statusCode == HttpStatus.SC_OK) {
-                        JSONArray terms =  connector.getArrayAtJsonPath(new String[] {"terms"});
+                        JSONArray terms = isOpenSearch2()
+                                ? connector.getArrayAtJsonPath(new String[] {"aggregations", "terms", "buckets"})
+                                : connector.getArrayAtJsonPath(new String[] {"terms"});
                         if (terms != null) {
                             for (int index = 0; index < terms.length(); index++) {
-                                String hit = terms.optString(index);
+                                String hit;
+                                int freq = 1; /* legacy: TODO: want docFreq() */
+                                if (isOpenSearch2()) {
+                                    JSONObject bucket = terms.optJSONObject(index);
+                                    hit = (bucket == null) ? null : bucket.optString("key", null);
+                                    freq = (bucket == null) ? 1 : bucket.optInt("doc_count", 1);
+                                } else {
+                                    hit = terms.optString(index);
+                                }
                                 if ((hit != null) && (hit.compareTo(firstTermValue) >= 0)) {
-                                    allValues.add(new BrowseTerm(hit, 1 /* TODO: want docFreq() */));
+                                    allValues.add(new BrowseTerm(hit, freq));
                                 }
                             }
                         }
                     }
                 } catch (IOException e) {
                     ZimbraLog.index.error("Problem getting stats for index %s", url, e);
+                } catch (JSONException e) {
+                    ZimbraLog.index.error("Problem building terms aggregation for index %s", url, e);
                 }
                 Collections.sort(allValues, new Comparator<BrowseTerm>() {
                     @Override
@@ -708,6 +780,18 @@ public final class ElasticSearchIndex extends IndexStore {
                     }
                 });
                 termValues.addAll(allValues);
+            }
+
+            /** {"size":0,"aggs":{"terms":{"terms":{"field":F,"size":10000,"order":{"_key":"asc"},"include":"prefix.*"}}}} */
+            private String termsAggregationJSON(String field, String firstTermValue) throws JSONException {
+                JSONObject terms = new JSONObject().put("field", field).put("size", 10000)
+                        .put("order", new JSONObject().put("_key", "asc"));
+                if (firstTermValue != null && firstTermValue.length() > 0) {
+                    // Lucene regexp: escape every non-alphanumeric char of the prefix
+                    terms.put("include", firstTermValue.replaceAll("([^A-Za-z0-9])", "\\\\$1") + ".*");
+                }
+                return new JSONObject().put("size", 0)
+                        .put("aggs", new JSONObject().put("terms", new JSONObject().put("terms", terms))).toString();
             }
 
             @Override
@@ -765,8 +849,8 @@ public final class ElasticSearchIndex extends IndexStore {
                 String storedFields[] = { LuceneFields.L_PARTNAME, LuceneFields.L_FILENAME, LuceneFields.L_SORT_SIZE,
                         LuceneFields.L_SORT_ATTACH, LuceneFields.L_SORT_FLAG, LuceneFields.L_SORT_PRIORITY,
                         LuceneFields.L_MAILBOX_BLOB_ID, LuceneFields.L_SORT_DATE, LuceneFields.L_VERSION };
-                String url = String.format("%s%s/%s?fields=%s", indexUrl, indexType, eDocID.getDocID(),
-                        Joiner.on(',').join(storedFields));
+                String url = String.format("%s%s?%s=%s", docUrl, eDocID.getDocID(),
+                        isOpenSearch2() ? "stored_fields" : "fields", Joiner.on(',').join(storedFields));
                 HttpGet method = new HttpGet(ElasticSearchConnector.actualUrl(url));
                 try {
                     ElasticSearchConnector connector = new ElasticSearchConnector();
@@ -783,7 +867,11 @@ public final class ElasticSearchIndex extends IndexStore {
                         Iterator iter = body.keys();
                         while (iter.hasNext()) {
                             String key = (String)iter.next();
-                            document.add(new Field(key, body.getString(key), Field.Store.YES, Field.Index.NO));
+                            Object val = body.get(key);
+                            if (val instanceof JSONArray) { // ES 1.0+ returns stored fields as arrays
+                                val = ((JSONArray) val).length() > 0 ? ((JSONArray) val).get(0) : "";
+                            }
+                            document.add(new Field(key, String.valueOf(val), Field.Store.YES, Field.Index.NO));
                         }
                         return document;
                     }
@@ -806,7 +894,10 @@ public final class ElasticSearchIndex extends IndexStore {
                 JSONObject termObj = new JSONObject();
                 termObj.put(term.field(), term.text());
                 jsonobj.put("term", termObj);
-                String url = String.format("%s%s/_count", indexUrl, indexType);
+                if (isOpenSearch2()) {
+                    jsonobj = new JSONObject().put("query", jsonobj); // _count needs a "query" wrapper since ES 1.0
+                }
+                String url = String.format("%s_count", typeUrl);
                 HttpPost method = new HttpPost(ElasticSearchConnector.actualUrl(url));
                 try {
                     method.setEntity(new StringEntity(jsonobj.toString(),
@@ -857,7 +948,7 @@ public final class ElasticSearchIndex extends IndexStore {
             }
             if (requestJson != null) {
                 // Can also specify timeout, from and search_type
-                String url = String.format("%s%s/_search?size=%d", indexUrl, indexType, n);
+                String url = String.format("%s_search?size=%d", typeUrl, n);
                 try {
                     refreshIndexIfNecessary();
                     // Both HTTP GET and HTTP POST can be used to execute search with body.
@@ -916,7 +1007,7 @@ public final class ElasticSearchIndex extends IndexStore {
             }
             if (requestJson != null) {
                 // Can also specify timeout, from and search_type
-                String url = String.format("%s%s/_search?size=%d", indexUrl, indexType, n);
+                String url = String.format("%s_search?size=%d", typeUrl, n);
                 refreshIndexIfNecessary();
                 try {
                     // Both HTTP GET and HTTP POST can be used to execute search with body.
@@ -1083,7 +1174,7 @@ public final class ElasticSearchIndex extends IndexStore {
             queryObj.put("bool", boolObj);
             JSONArray shoulds = new JSONArray();
             boolObj.put("should", shoulds);
-            boolObj.put("minimum_number_should_match", "1");
+            boolObj.put(isOpenSearch2() ? "minimum_should_match" : "minimum_number_should_match", "1");
             for (List <String> phrase : phrases) {
                 JSONObject matchPhraseObj = new JSONObject();
                 JSONObject fieldPhraseObj = new JSONObject();
@@ -1183,7 +1274,16 @@ public final class ElasticSearchIndex extends IndexStore {
             }
             JSONObject filtersO = new JSONObject();
             for (Term term : filter.getTerms()) {
+                if (isOpenSearch2()) { // terms query requires an array even for a single value since ES 5
+                    JSONArray vals = filtersO.optJSONArray(term.field());
+                    if (vals == null) {
+                        vals = new JSONArray();
+                        filtersO.put(term.field(), vals);
+                    }
+                    vals.put(term.text());
+                } else {
                 filtersO.accumulate(term.field(), term.text());
+                }
             }
             return new JSONObject().put("terms", filtersO);
         }
@@ -1215,6 +1315,10 @@ public final class ElasticSearchIndex extends IndexStore {
             JSONObject filterJson = FilterToJSON(filter);
             if (filterJson == null) {
                 requestJson = new JSONObject().put("query", queryJson);
+            } else if (isOpenSearch2()) {
+                // "filtered" query was removed in ES 5: {"query":{"bool":{"must":Q,"filter":F}}}
+                JSONObject boolJson = new JSONObject().put("must", queryJson).put("filter", filterJson);
+                requestJson = new JSONObject().put("query", new JSONObject().put("bool", boolJson));
             } else {
                  /* e.g.
                       {    "query" : {
@@ -1232,7 +1336,11 @@ public final class ElasticSearchIndex extends IndexStore {
             if (sortJson != null) {
                 requestJson.put("sort", sortJson);
             }
+            if (isOpenSearch2()) {
+                requestJson.put("_source", false); // "fields" removed in ES 5; _source is disabled anyway
+            } else {
             requestJson.put("fields", "*"); // Prevents _source in each hit.
+            }
             if (ZimbraLog.index.isTraceEnabled()) {
                 requestJson.put("explain", true);
             }

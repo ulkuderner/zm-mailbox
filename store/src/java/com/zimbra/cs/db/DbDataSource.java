@@ -33,6 +33,7 @@ import java.util.Set;
 
 import com.google.common.base.MoreObjects;
 import com.zimbra.common.localconfig.DebugConfig;
+import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.service.ServiceException;
 import com.zimbra.common.util.ListUtil;
 import com.zimbra.common.util.ZimbraLog;
@@ -867,6 +868,12 @@ public class DbDataSource {
                 sb.append(" WHERE COALESCE(convs.latest_date, msgs.mdate) > ?");
             }
             sb.append(" ORDER BY COALESCE(convs.latest_date, msgs.mdate) ASC");
+            // the loop below stops as soon as targetSize is reached, so bound the result set; the caller
+            // (DataSourcePurge) re-queries with a later startDate when it needs more
+            int maxRows = LC.data_source_purge_max_conversations_per_query.intValue();
+            if (maxRows > 0) {
+                sb.append(' ').append(Db.getInstance().limit(maxRows));
+            }
             stmt = conn.prepareStatement(sb.toString());
             int pos = 1;
             pos = DbMailItem.setMailboxId(stmt, mbox, pos);
@@ -879,6 +886,7 @@ public class DbDataSource {
             if (startDate > 0L) {
                 stmt.setLong(pos++, startDate);
             }
+            Db.getInstance().enableStreaming(stmt);
             rs = stmt.executeQuery();
             List<PurgeableConv> convs = new LinkedList<PurgeableConv>();
             while (rs.next() && totalSize < targetSize) {

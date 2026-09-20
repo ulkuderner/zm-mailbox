@@ -17,7 +17,6 @@
 package com.zimbra.cs.imap;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -32,6 +31,7 @@ import javax.mail.internet.MimePart;
 
 import com.zimbra.common.mailbox.ZimbraMailItem;
 import com.zimbra.common.service.ServiceException;
+import com.zimbra.common.util.BufferStream;
 import com.zimbra.common.util.ByteUtil;
 import com.zimbra.common.util.InputStreamWithSize;
 import com.zimbra.common.util.StartOutOfBoundsException;
@@ -137,6 +137,7 @@ class ImapPartSpecifier {
     private void write(PrintStream ps, OutputStream os, GettableInputStreamWithSize gisws)
     throws IOException, BinaryDecodingException, ServiceException {
         InputStream is = null;
+        NULCheck nul = null;
         try {
             InputStreamWithSize contents = getContentOctetRange(gisws);
             is = contents == null ? null : contents.stream;
@@ -152,16 +153,14 @@ class ImapPartSpecifier {
             } else {
                 boolean binary = false;
                 if (command.startsWith("BINARY")) {
-                    NULCheck nul = NULCheck.hasNULs(is, length);
+                    nul = NULCheck.hasNULs(is, length);
                     if (length < 0) {
                         length = nul.length;
                     }
-                    if (nul.content == null) {
-                        // reload the original InputStream
+                    is = nul.getContentStream();
+                    if (is == null) {
+                        // spooling failed: reload (and re-decode) the original InputStream
                         is = getContentOctetRange(gisws).stream;
-                    } else {
-                        // use the cached copy
-                        is = new ByteArrayInputStream(nul.content);
                     }
                     binary = nul.hasNULs;
                 }
@@ -177,6 +176,9 @@ class ImapPartSpecifier {
             }
         } finally {
             ByteUtil.closeStream(is);
+            if (nul != null) {
+                nul.release();
+            }
         }
     }
 
@@ -272,8 +274,25 @@ class ImapPartSpecifier {
 
     private static class NULCheck {
         long length;
-        byte[] content;
+        // decoded content: up to MAX_PINNED_BINARY_CONTENT in memory, the rest spooled to a temp file so
+        // the (possibly expensive) content-transfer decode runs exactly once
+        BufferStream content;
         boolean hasNULs;
+
+        /** Returns a stream over the already-decoded content, or null if it could not be retained. */
+        InputStream getContentStream() throws IOException {
+            if (content == null || content.isPartial()) {
+                return null;
+            }
+            return content.getInputStream();
+        }
+
+        void release() {
+            if (content != null) {
+                content.close();
+                content = null;
+            }
+        }
 
         static long getLength(InputStream is) throws BinaryDecodingException {
             return scan(is, -1, false).length;
@@ -290,9 +309,10 @@ class ImapPartSpecifier {
             // memory and do the rest by going back to disk
             NULCheck nul = new NULCheck();
             long totalSize = 0;
-            ByteArrayOutputStream baos = null;
-            if (checkNULs && length <= MAX_PINNED_BINARY_CONTENT) {
-                baos = new ByteArrayOutputStream(length < 0 ? MAX_PINNED_BINARY_CONTENT / 2 : (int) length);
+            BufferStream baos = null;
+            if (checkNULs) {
+                baos = new BufferStream(length < 0 ? MAX_PINNED_BINARY_CONTENT / 2 : Math.min(length, MAX_PINNED_BINARY_CONTENT),
+                        MAX_PINNED_BINARY_CONTENT);
             }
 
             byte[] buffer = new byte[8192];
@@ -308,17 +328,10 @@ class ImapPartSpecifier {
                             }
                         }
                     }
-                    // and copy to memory buffer if we're doing that...
-                    if (length < 0) {
-                        totalSize += bytesRead;
-                        if (totalSize > MAX_PINNED_BINARY_CONTENT && baos != null) {
-                            baos = null;
-                        }
-                    }
+                    // and copy to the memory/temp-file buffer if we're doing that...
+                    totalSize += bytesRead;
                     if (baos != null) {
                         baos.write(buffer, 0, bytesRead);
-                    } else if (nul.hasNULs && length > 0) {
-                        break;
                     }
                 }
             } catch (IOException ioe) {
@@ -327,9 +340,7 @@ class ImapPartSpecifier {
                 ByteUtil.closeStream(is);
             }
 
-            if (baos != null) {
-                nul.content = baos.toByteArray();
-            }
+            nul.content = baos;
             if (length < 0) {
                 nul.length = totalSize;
             }

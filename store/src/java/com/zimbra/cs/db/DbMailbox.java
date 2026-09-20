@@ -410,6 +410,12 @@ public final class DbMailbox {
             }
             Collections.reverse(tables);
 
+            // Delete in bounded chunks (MySQL/MariaDB: DELETE ... LIMIT n) so a huge mailbox does not produce one
+            // multi-million-row statement. Still a single transaction: the caller (Mailbox.deleteMailbox) commits
+            // together with the mailbox row removal and the redo record, so per-chunk commits are not an option.
+            int chunkSize = LC.zimbra_mailbox_delete_chunk_size.intValue();
+            boolean chunked = chunkSize > 0 && !DebugConfig.disableMailboxGroups && Db.getInstance() instanceof MySQL;
+
             for (String tableName : tables) {
                 if (tableName == null) {
                     continue;
@@ -418,8 +424,12 @@ public final class DbMailbox {
                 PreparedStatement stmt = null;
                 try {
                     stmt = conn.prepareStatement("DELETE FROM " + qualifyTableName(mbox, tableName) +
-                            (DebugConfig.disableMailboxGroups ? "" : " WHERE mailbox_id = " + mailboxId));
-                    stmt.executeUpdate();
+                            (DebugConfig.disableMailboxGroups ? "" : " WHERE mailbox_id = " + mailboxId) +
+                            (chunked ? " LIMIT " + chunkSize : ""));
+                    int rows;
+                    do {
+                        rows = stmt.executeUpdate();
+                    } while (chunked && rows >= chunkSize);
                 } finally {
                     DbPool.closeStatement(stmt);
                 }

@@ -604,7 +604,7 @@ public class Folder extends MailItem implements FolderStore {
         subfolders.add(this);
         List<Folder> visible = getSubfolders(octxt);
         for (Folder f : visible) {
-            subfolders.add(f);
+            // f.getSubfolderHierarchy(octxt) already starts with f itself
             subfolders.addAll(f.getSubfolderHierarchy(octxt));
         }
         return subfolders;

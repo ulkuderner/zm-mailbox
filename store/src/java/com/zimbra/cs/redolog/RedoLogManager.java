@@ -75,14 +75,14 @@ public class RedoLogManager {
         }
     }
 
-    private boolean mEnabled;
+    private volatile boolean mEnabled;
     private boolean mInCrashRecovery;
     private final Object mInCrashRecoveryGuard = new Object();
     private boolean mShuttingDown;
     private final Object mShuttingDownGuard = new Object();
     private boolean mInPostStartupCrashRecovery;  // also protected by mShuttingDownGuard
     private boolean mSupportsCrashRecovery;
-    private boolean mRecoveryMode;	// Are we in crash-recovery mode?
+    private volatile boolean mRecoveryMode;	// Are we in crash-recovery mode?
     private File mArchiveDir;		// where log files are archived as they get rolled over
     private File mLogFile;			// full path to the "redo.log" file
 

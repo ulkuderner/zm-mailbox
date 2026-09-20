@@ -58,17 +58,10 @@ public final class NioOutputStream extends OutputStream {
     }
 
     public synchronized void write(String s) throws IOException {
-        int len = s.length();
-        // If the request is larger than the capacity, flush the buffer and write it directly.
-        if (len > buf.capacity()) {
-            flush();
-            writeToSession(IoBuffer.allocate(len).putString(s, Charsets.UTF_8.newEncoder()).flip());
-        } else {
-            if (len > buf.remaining()) { // If not enough space left, flush the buffer first.
-                flush();
-            }
-            buf.putString(s, Charsets.UTF_8.newEncoder());
-        }
+        // Encode first: capacity checks must use the UTF-8 byte length, not the char count,
+        // otherwise multibyte strings overflow the fixed-size IoBuffer.
+        byte[] b = s.getBytes(Charsets.UTF_8);
+        write(b, 0, b.length);
     }
 
     @Override

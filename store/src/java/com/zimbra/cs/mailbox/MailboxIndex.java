@@ -91,6 +91,8 @@ import com.zimbra.cs.util.Zimbra;
 public final class MailboxIndex {
     private static final long MAX_TX_BYTES = LC.zimbra_index_max_transaction_bytes.longValue();
     private static final int MAX_TX_ITEMS = LC.zimbra_index_max_transaction_items.intValue();
+    // number of items fetched per read transaction by indexItemList()
+    private static final int FETCH_BATCH_SIZE = 100;
     private static final long FAILURE_DELAY = LC.zimbra_index_deferred_items_failure_delay.intValue() * 1000;
 
     private static final ThreadPoolExecutor INDEX_EXECUTOR = new ThreadPoolExecutor(
@@ -657,11 +659,20 @@ public final class MailboxIndex {
          */
         void reIndex() throws ServiceException {
             if (ids == null) { // full re-index
+                // deleteIndex() blocks until every open IndexWriter (in-flight commit, background merge)
+                // is closed. Do that wait BEFORE taking the mailbox lock so the mailbox stays usable
+                // meanwhile; the second call under the lock only has to clean up whatever was written
+                // in between, which is bounded and fast.
+                ZimbraLog.index.info("Deleting index store data");
+                try {
+                    indexStore.deleteIndex();
+                } catch (IOException e) {
+                    throw ServiceException.FAILURE("Failed to delete index before re-index", e);
+                }
                 mailbox.lock.lock();
                 try {
                     ZimbraLog.index.info("Resetting DB index data");
                     mailbox.resetIndex();
-                    ZimbraLog.index.info("Deleting index store data");
                     try {
                         indexStore.deleteIndex();
                     } catch (IOException e) {
@@ -842,82 +853,130 @@ public final class MailboxIndex {
         List<Mailbox.IndexItemEntry> chunk = new ArrayList<Mailbox.IndexItemEntry>();
         long chunkByteSize = 0;
         int i = 0;
-        for (int id : ids) {
-            i++;
-            status.addProcessed(1);
-
-            // Fetch the item and generate the list of Lucene documents to index. Do this without holding the Mailbox
-            // lock. Once we've accumulated a "chunk" of items, do a mailbox transaction to actually add them to the
-            // index.
-            ZimbraLog.index.debug("Tokenizing id=%d", id);
-            MailItem item = null;
-            try {
-                mailbox.beginReadTransaction("IndexItemList-Fetch", null);
-                item = mailbox.getItemById(id, MailItem.Type.UNKNOWN, false);
-            } catch (MailServiceException.NoSuchItemException e) { // fallback to dumpster
-                try {
-                    item = mailbox.getItemById(id, MailItem.Type.UNKNOWN, true);
-                } catch (MailServiceException.NoSuchItemException again) { // The item has just been deleted.
-                    ZimbraLog.index.debug("deferred item no longer exist id=%d", id);
-                    removeDeferredId(id);
+        List<Integer> idList = new ArrayList<Integer>(ids);
+        int total = idList.size();
+        for (int from = 0; from < total; from += FETCH_BATCH_SIZE) {
+            List<Integer> slice = idList.subList(from, Math.min(total, from + FETCH_BATCH_SIZE));
+            // Fetch a slice of items in one read transaction and generate the list of Lucene documents to
+            // index. Do this without holding the Mailbox lock. Once we've accumulated a "chunk" of items, do
+            // a mailbox transaction to actually add them to the index.
+            MailItem[] fetched = fetchItemsForIndex(slice, status);
+            for (int j = 0; j < fetched.length; j++) {
+                int id = slice.get(j);
+                i++;
+                status.addProcessed(1);
+                MailItem item = fetched[j];
+                if (item == null) {
                     continue;
                 }
-            } catch (MailServiceException e) {
-                // fetch without metadata because reindex will regenerate metadata
-                if (MailServiceException.INVALID_METADATA.equals(e.getCode()) && isReIndexInProgress()) {
-                    UnderlyingData ud = DbMailItem.getById(mailbox, id, MailItem.Type.UNKNOWN, false);
-                    ud.metadata = null; // ignore corrupted metadata
-                    item = mailbox.getItem(ud);
-                } else {
-                    throw e;
-                }
-            } catch (Exception e) {
-                ZimbraLog.index.warn("Failed to fetch deferred item id=%d", id, e);
-                status.addFailed(1);
-                continue;
-            } finally {
-                mailbox.endTransaction(item != null);
-            }
-            try {
-                chunk.add(new Mailbox.IndexItemEntry(item, item.generateIndexData()));
-            } catch (MailItem.TemporaryIndexingException e) {
-                ZimbraLog.index.warn("Temporary index failure id=%d", id, e);
-                lastFailedTime = System.currentTimeMillis();
-                status.addFailed(1);
-                continue;
-            }
-            chunkByteSize += item.getSize();
-
-            if (i == ids.size() || chunkByteSize > MAX_TX_BYTES || chunk.size() >= MAX_TX_ITEMS) {
-                // we have a chunk of items and their corresponding index data -- add them to the index
+                ZimbraLog.index.debug("Tokenizing id=%d", id);
                 try {
-                    ZimbraLog.index.debug("Batch progress %d/%d", i, ids.size());
+                    chunk.add(new Mailbox.IndexItemEntry(item, item.generateIndexData()));
+                } catch (MailItem.TemporaryIndexingException e) {
+                    ZimbraLog.index.warn("Temporary index failure id=%d", id, e);
+                    lastFailedTime = System.currentTimeMillis();
+                    status.addFailed(1);
+                    continue;
+                }
+                chunkByteSize += item.getSize();
 
-                    if (status.isCancelled()) {
-                        throw ServiceException.INTERRUPTED("cancelled");
-                    }
-
-                    try {
-                        boolean success = false;
-                        try {
-                            mailbox.beginTransaction("IndexItemList-Commit", null);
-                            for (Mailbox.IndexItemEntry entry : chunk) {
-                                mailbox.addIndexItemToCurrentChange(entry);
-                            }
-                            success = true;
-                        } finally {
-                            mailbox.endTransaction(success);
-                        }
-                    } catch (ServiceException e) {
-                        ZimbraLog.index.warn("Failed to index chunk=%s", chunk, e);
-                        status.addFailed(chunk.size());
-                    }
-                } finally {
-                    chunk.clear();
+                if (i == total || chunkByteSize > MAX_TX_BYTES || chunk.size() >= MAX_TX_ITEMS) {
+                    indexChunk(chunk, status, i, total);
                     chunkByteSize = 0;
                 }
             }
         }
+        if (!chunk.isEmpty()) { // last id(s) were skipped; flush what is left
+            indexChunk(chunk, status, i, total);
+        }
+    }
+
+    /** Adds a chunk of items and their corresponding index data to the index in one mailbox transaction.
+     *  The chunk is always cleared afterwards. */
+    private void indexChunk(List<Mailbox.IndexItemEntry> chunk, BatchStatus status, int done, int total)
+            throws ServiceException {
+        try {
+            ZimbraLog.index.debug("Batch progress %d/%d", done, total);
+
+            if (status.isCancelled()) {
+                throw ServiceException.INTERRUPTED("cancelled");
+            }
+
+            try {
+                boolean success = false;
+                try {
+                    mailbox.beginTransaction("IndexItemList-Commit", null);
+                    for (Mailbox.IndexItemEntry entry : chunk) {
+                        mailbox.addIndexItemToCurrentChange(entry);
+                    }
+                    success = true;
+                } finally {
+                    mailbox.endTransaction(success);
+                }
+            } catch (ServiceException e) {
+                ZimbraLog.index.warn("Failed to index chunk=%s", chunk, e);
+                status.addFailed(chunk.size());
+            }
+        } finally {
+            chunk.clear();
+        }
+    }
+
+    /** Fetches one slice of items in a single read transaction (one SELECT instead of one per id). If the batch
+     *  fetch fails for any reason (an id no longer exists, is only in the dumpster, has corrupt metadata, ...)
+     *  falls back to the per-item fetch for that slice, which handles those cases individually. Entries of the
+     *  returned array are null for ids that could not be fetched. */
+    private MailItem[] fetchItemsForIndex(List<Integer> slice, BatchStatus status) throws ServiceException {
+        boolean success = false;
+        try {
+            mailbox.beginReadTransaction("IndexItemList-Fetch", null);
+            MailItem[] items = mailbox.getItemById(slice, MailItem.Type.UNKNOWN);
+            success = true;
+            return items;
+        } catch (Exception e) {
+            ZimbraLog.index.debug("batch fetch of %d items failed, falling back to per-item fetch", slice.size(), e);
+        } finally {
+            mailbox.endTransaction(success);
+        }
+        MailItem[] items = new MailItem[slice.size()];
+        for (int j = 0; j < items.length; j++) {
+            items[j] = fetchItemForIndex(slice.get(j), status);
+        }
+        return items;
+    }
+
+    /** Fetches a single item for indexing, or null if it is gone (also removed from the deferred ids) or could
+     *  not be fetched (counted as failed in status). */
+    private MailItem fetchItemForIndex(int id, BatchStatus status) throws ServiceException {
+        MailItem item = null;
+        try {
+            mailbox.beginReadTransaction("IndexItemList-Fetch", null);
+            item = mailbox.getItemById(id, MailItem.Type.UNKNOWN, false);
+        } catch (MailServiceException.NoSuchItemException e) { // fallback to dumpster
+            try {
+                item = mailbox.getItemById(id, MailItem.Type.UNKNOWN, true);
+            } catch (MailServiceException.NoSuchItemException again) { // The item has just been deleted.
+                ZimbraLog.index.debug("deferred item no longer exist id=%d", id);
+                removeDeferredId(id);
+                return null;
+            }
+        } catch (MailServiceException e) {
+            // fetch without metadata because reindex will regenerate metadata
+            if (MailServiceException.INVALID_METADATA.equals(e.getCode()) && isReIndexInProgress()) {
+                UnderlyingData ud = DbMailItem.getById(mailbox, id, MailItem.Type.UNKNOWN, false);
+                ud.metadata = null; // ignore corrupted metadata
+                item = mailbox.getItem(ud);
+            } else {
+                throw e;
+            }
+        } catch (Exception e) {
+            ZimbraLog.index.warn("Failed to fetch deferred item id=%d", id, e);
+            status.addFailed(1);
+            return null;
+        } finally {
+            mailbox.endTransaction(item != null);
+        }
+        return item;
     }
 
     /**

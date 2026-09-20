@@ -73,7 +73,11 @@ public class ByteUtil {
      * @throws IOException
      */
     public static byte[] getContent(File file) throws IOException {
-        byte[] buffer = new byte[(int) file.length()];
+        long length = file.length();
+        if (length > Integer.MAX_VALUE) {
+            throw new IOException("file too large to read into memory: " + file.getPath() + " (" + length + " bytes)");
+        }
+        byte[] buffer = new byte[(int) length];
 
         InputStream is = null;
         try {
@@ -85,6 +89,9 @@ public class ByteUtil {
             while (num_left > 0 && (num_read = is.read(buffer, total_read, num_left)) != -1) {
                 total_read += num_read;
                 num_left -= num_read;
+            }
+            if (total_read != buffer.length) {
+                throw new IOException("short read: expected " + buffer.length + " bytes, got " + total_read + " from " + file.getPath());
             }
         } finally {
             closeStream(is);

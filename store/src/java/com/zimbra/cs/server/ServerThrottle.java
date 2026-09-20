@@ -20,10 +20,9 @@ package com.zimbra.cs.server;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -78,7 +77,7 @@ public class ServerThrottle {
                                 synchronized (reqs) {
                                     throttle.pruneStaleRequests(reqs);
                                     if (reqs.size() == 0) {
-                                        throttle.ipReqs.remove(reqsEntry.getKey());
+                                        throttle.ipReqs.remove(reqsEntry.getKey(), reqs);
                                     }
                                 }
                             }
@@ -87,7 +86,7 @@ public class ServerThrottle {
                                 synchronized (reqs) {
                                     throttle.pruneStaleRequests(reqs);
                                     if (reqs.size() == 0) {
-                                        throttle.acctReqs.remove(reqsEntry.getKey());
+                                        throttle.acctReqs.remove(reqsEntry.getKey(), reqs);
                                     }
                                 }
                             }
@@ -124,9 +123,10 @@ public class ServerThrottle {
     private ConcurrentMap<String, List<Long>> acctReqs = new ConcurrentHashMap<String, List<Long>>();
     // map containing a list of the timestamps for prior requests by acct
 
-    private Set<String> ignoredIps = new HashSet<String>();
+    // read from request threads while configureThrottle()/reaper may mutate; must be concurrent
+    private Set<String> ignoredIps = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
 
-    private Set<String> whitelistIps = new HashSet<String>();
+    private Set<String> whitelistIps = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
 
     @VisibleForTesting
     void setIpReqsPerSecond(int ipReqsPerSecond) {
@@ -213,7 +213,7 @@ public class ServerThrottle {
         }
     }
 
-    private boolean isThrottled(Map<String, List<Long>> reqMap, String key, int limit) {
+    private boolean isThrottled(ConcurrentMap<String, List<Long>> reqMap, String key, int limit) {
         if (limit <= 0) {
             return false;
         }
@@ -245,14 +245,14 @@ public class ServerThrottle {
         }
     }
 
-    private List<Long> getReqs(String key, Map<String, List<Long>> reqMap) {
+    private List<Long> getReqs(String key, ConcurrentMap<String, List<Long>> reqMap) {
         List<Long> reqs = reqMap.get(key);
         if (reqs == null) {
-            // race here; duplicate initialization is tolerable since it only
-            // makes our count slightly inaccurate for the first second. a real
-            // flood will be detected +/- a few requests
-            reqs = new ArrayList<Long>();
-            reqMap.put(key, reqs);
+            List<Long> fresh = new ArrayList<Long>();
+            reqs = reqMap.putIfAbsent(key, fresh);
+            if (reqs == null) {
+                reqs = fresh;
+            }
         }
         return reqs;
     }
@@ -267,7 +267,7 @@ public class ServerThrottle {
         addReq(ip, acctReqs, time);
     }
 
-    private void addReq(String key, Map<String, List<Long>> reqMap, Long time) {
+    private void addReq(String key, ConcurrentMap<String, List<Long>> reqMap, Long time) {
         List<Long> reqs = getReqs(key, reqMap);
         synchronized (reqs) {
             reqs.add(time);

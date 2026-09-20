@@ -173,6 +173,9 @@ public final class LC {
     @Supported
     public static final KnownKey zimbra_mailbox_active_cache = KnownKey.newKey(500);
 
+    // rows deleted per DELETE statement when dropping a mailbox's rows (MySQL/MariaDB only); 0 = single statement per table
+    public static final KnownKey zimbra_mailbox_delete_chunk_size = KnownKey.newKey(10000);
+
     @Supported
     public static final KnownKey zimbra_mailbox_inactive_cache = KnownKey.newKey(30);
 
@@ -262,6 +265,9 @@ public final class LC {
 
     @Supported
     public static final KnownKey zimbra_index_elasticsearch_url_base = KnownKey.newKey("http://localhost:9200/");
+    // "legacy" = ES 0.90/1.x wire format (mapping types, filtered query, _termlist plugin);
+    // "opensearch2" = typeless endpoints/DSL for ES 7+ and OpenSearch 2.x
+    public static final KnownKey zimbra_index_elasticsearch_api = KnownKey.newKey("legacy");
 
     @Supported
     public static final KnownKey zimbra_index_wildcard_max_terms_expanded = KnownKey.newKey(20000);
@@ -846,6 +852,8 @@ public final class LC {
     // XXX REMOVE AND RELEASE NOTE
     public static final KnownKey data_source_trust_self_signed_certs = KnownKey.newKey(false);
     public static final KnownKey data_source_fetch_size = KnownKey.newKey(5);
+    // max rows per DbDataSource.getOldestConversationsUpToSize query (the purge loop stops early anyway); 0 = no LIMIT
+    public static final KnownKey data_source_purge_max_conversations_per_query = KnownKey.newKey(5000);
     public static final KnownKey data_source_max_message_memory_size = KnownKey.newKey(2097152); // 2 MB
     public static final KnownKey data_source_new_sync_enabled = KnownKey.newKey(false);
     public static final KnownKey data_source_xsync_class = KnownKey.newKey("");
