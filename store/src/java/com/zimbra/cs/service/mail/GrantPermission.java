@@ -81,6 +81,11 @@ public class GrantPermission extends MailDocumentHandler {
      */
     static ZimbraACE handleACE(Element eACE, ZimbraSoapContext zsc, boolean granting) throws ServiceException {
         Right right = RightManager.getInstance().getUserRight(eACE.getAttribute(MailConstants.A_RIGHT));
+        // CVE-2026-137843: GrantRights'taki (CVE-2026-50054) loginAs engeli eski urn:zimbraMail yolunda da gecerli;
+        // geri alma (RevokePermission) acik kalir ki mevcut gizli loginAs izni temizlenebilsin.
+        if (granting && com.zimbra.cs.account.accesscontrol.generated.RightConsts.RT_loginAs.equals(right.getName())) {
+            throw ServiceException.PERM_DENIED("loginAs Right cannot be granted or revoked from user namespace");
+        }
         GranteeType gtype = GranteeType.fromCode(eACE.getAttribute(MailConstants.A_GRANT_TYPE));
         String zid = eACE.getAttribute(MailConstants.A_ZIMBRA_ID, null);
         boolean deny = eACE.getAttributeBool(MailConstants.A_DENY, false);

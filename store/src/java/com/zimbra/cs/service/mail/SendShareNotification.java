@@ -768,7 +768,8 @@ public class SendShareNotification extends MailDocumentHandler {
         req.setSize(docReqItem.getTotalSize());
         req.setOwnerAccountId(ownerAccountId);
         Element request = JaxbUtil.jaxbToElement(req);
-        proxyRequest(request, context, granteeId);
+        // CVE-2026-93634: sent with the server admin token, see FileSharedWithMe
+        Mailbox.sendFileSharedWithMe(granteeId, request);
     }
 
 }

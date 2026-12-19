@@ -39,8 +39,9 @@ public class GetVersionInfo extends AccountDocumentHandler {
         Element response = lc.createElement(AccountConstants.GET_VERSION_INFO_RESPONSE);
         Element infoEl = response.addElement(AccountConstants.E_VERSION_INFO_INFO);
         
-        String fullVersionInfo = BuildInfo.VERSION;
-        if (!StringUtil.isNullOrEmpty(BuildInfo.TYPE))
+        // Profelis: zmcontrol -v ile ayni paket surumu; okunamazsa stok VERSION.TYPE
+        String fullVersionInfo = BuildInfo.PACKAGE_VERSION != null ? BuildInfo.PACKAGE_VERSION : BuildInfo.VERSION;
+        if (BuildInfo.PACKAGE_VERSION == null && !StringUtil.isNullOrEmpty(BuildInfo.TYPE))
             fullVersionInfo = fullVersionInfo + "." + BuildInfo.TYPE;
             
         infoEl.addAttribute(AccountConstants.A_VERSION_INFO_VERSION, fullVersionInfo);

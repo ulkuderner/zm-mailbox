@@ -36,7 +36,9 @@ import com.zimbra.common.soap.MailConstants;
 import com.zimbra.common.util.ArrayUtil;
 import com.zimbra.common.util.MailUtil;
 import com.zimbra.common.util.ZimbraLog;
+import com.zimbra.cs.account.AccessManager;
 import com.zimbra.cs.account.Account;
+import com.zimbra.cs.account.AccountServiceException;
 import com.zimbra.cs.account.Provisioning;
 import com.zimbra.cs.mailbox.MailItem;
 import com.zimbra.cs.mailbox.AutoSendDraftTask;
@@ -200,11 +202,26 @@ public class SaveDraft extends MailDocumentHandler {
 
             // directly Sending the mail if it is a Delegated Request from a different Server.
             if (isDelegatedReq) {
-                delegatorMbox = MailboxManager.getInstance().getMailboxByAccountId(delegatorAccount.getId());
+                // CVE-2026-73571: this branch sends mail as the delegator without any further check, so it
+                // may only be driven by AutoSendDraftTask, which authenticates with the delegator's own token,
+                // and the delegatee it names must really hold send-as / send-on-behalf-of on that address.
+                if (delegatorAccount == null) {
+                    throw ServiceException.INVALID_REQUEST("delegated request without a valid from address", null);
+                }
+                if (!delegatorAccount.getId().equalsIgnoreCase(zsc.getAuthtokenAccountId())) {
+                    throw ServiceException.PERM_DENIED("delegated send must be authenticated as the delegator");
+                }
                 Account delegateeAccount = null;
-                OperationContext oct = null;
                 if (delegateeAccountId != null) {
                     delegateeAccount = prov.getAccountById(delegateeAccountId);
+                    if (delegateeAccount == null) {
+                        throw AccountServiceException.NO_SUCH_ACCOUNT(delegateeAccountId);
+                    }
+                    checkDelegatedSend(delegateeAccount, delegatorAccount, mailAddress);
+                }
+                delegatorMbox = MailboxManager.getInstance().getMailboxByAccountId(delegatorAccount.getId());
+                OperationContext oct = null;
+                if (delegateeAccount != null) {
                     oct = new OperationContext(delegateeAccount);
                 } else if (delegatorMbox != null) {
                     oct = new OperationContext(delegatorMbox);
@@ -224,6 +241,11 @@ public class SaveDraft extends MailDocumentHandler {
             }
 
             if (mailAddress != null && delegatorAccount != null) {
+                // CVE-2026-73571: a scheduled send is later delivered with the delegator's token; check the
+                // right now, while the real caller is still known.
+                if (autoSendTime != 0) {
+                    checkDelegatedSend(mbox.getAccount(), delegatorAccount, mailAddress);
+                }
                 delegatorMbox = mbox;
                 if (Provisioning.onLocalServer(delegatorAccount)) {
                     msg = mbox.saveDraft(octxt, pm, id, origid, replyType, identity, account, autoSendTime);
@@ -287,6 +309,20 @@ public class SaveDraft extends MailDocumentHandler {
         }
         
         return generateResponse(zsc, ifmt, octxt, mbox, msg, wantImapUid, wantModSeq);
+    }
+
+    /** Throws PERM_DENIED unless {@code sender} is the delegator or holds send-as / send-on-behalf-of on it. */
+    private static void checkDelegatedSend(Account sender, Account delegator, String address) throws ServiceException {
+        if (sender.getId().equalsIgnoreCase(delegator.getId())) {
+            return;
+        }
+        AccessManager amgr = AccessManager.getInstance();
+        if (amgr.canSendAs(sender, delegator, address, false) || amgr.canSendOnBehalfOf(sender, delegator, address, false)) {
+            return;
+        }
+        ZimbraLog.security.warn("SaveDraft: %s has no send-as/send-on-behalf-of right on %s (%s)",
+                sender.getName(), delegator.getName(), address);
+        throw ServiceException.PERM_DENIED("no send-as or send-on-behalf-of right for " + address);
     }
 
     protected boolean schedulesAutoSendTask() {

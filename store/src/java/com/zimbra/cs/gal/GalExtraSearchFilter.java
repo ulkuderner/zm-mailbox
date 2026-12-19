@@ -19,6 +19,7 @@ package com.zimbra.cs.gal;
 import java.util.Iterator;
 import java.util.Set;
 import java.util.Stack;
+import java.util.regex.Pattern;
 
 import com.zimbra.common.account.ZAttrProvisioning;
 import com.zimbra.common.service.ServiceException;
@@ -36,6 +37,18 @@ import com.zimbra.cs.account.GalContact;
 import com.zimbra.cs.mailbox.Contact;
 
 public class GalExtraSearchFilter {
+
+    // CVE-2026-93636: the term attribute name is put into the LDAP filter verbatim (only the value is
+    // escaped), so it must be a plain RFC 4512 attribute descriptor. Secret-bearing attributes are not
+    // searchable either (the GAL search binds with full read access).
+    private static final Pattern ATTR_NAME = Pattern.compile("^[A-Za-z][A-Za-z0-9-]{0,127}$");
+    private static final Pattern SECRET_ATTR = Pattern.compile("(?i).*(password|secret|token).*");
+
+    static void validateAttrName(String attr) throws ServiceException {
+        if (!ATTR_NAME.matcher(attr).matches() || SECRET_ATTR.matcher(attr).matches()) {
+            throw ServiceException.INVALID_REQUEST("invalid search term attr", null);
+        }
+    }
 
     public static EntrySearchFilter parseSearchFilter(Element request) throws ServiceException {
         Element filterElem = request.getOptionalElement(AccountConstants.E_ENTRY_SEARCH_FILTER);
@@ -70,6 +83,7 @@ public class GalExtraSearchFilter {
             String attr = termElem.getAttribute(AccountConstants.A_ENTRY_SEARCH_FILTER_ATTR);
             if (attr == null)
                 throw ServiceException.INVALID_REQUEST("Missing search term attr", null);
+            validateAttrName(attr);
             String op = termElem.getAttribute(AccountConstants.A_ENTRY_SEARCH_FILTER_OP);
             if (op == null)
                 throw ServiceException.INVALID_REQUEST("Missing search term op", null);

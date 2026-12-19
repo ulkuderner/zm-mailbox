@@ -714,6 +714,15 @@ public final class LC {
     public static final KnownKey calendar_cache_max_stale_items = KnownKey.newKey(10);
     public static final KnownKey calendar_exchange_form_auth_url = KnownKey.newKey("/exchweb/bin/auth/owaauth.dll");
     public static final KnownKey calendar_item_get_max_retries = KnownKey.newKey(100);
+    // CVE-2026-93627/93628/93629: apply iTIP mail to the calendar only when the From/Sender
+    // may act as the ORGANIZER (REQUEST/CANCEL/...) or the ATTENDEE (REPLY).
+    public static final KnownKey calendar_verify_itip_sender = KnownKey.newKey(true);
+
+    // CVE-2026-93632: kullanici veri kaynagi ic/yerel adreslere baglanamaz; WebDAV (CalDAV) istemcisi baska kokene gitmez
+    @Supported
+    public static final KnownKey zimbra_datasource_block_internal_hosts = KnownKey.newKey(true);
+    @Supported
+    public static final KnownKey zimbra_dav_client_same_origin = KnownKey.newKey(true);
 
     public static final KnownKey spnego_java_options =  KnownKey.newKey(
             "-Djava.security.krb5.conf=${mailboxd_directory}/etc/krb5.ini " +
@@ -724,6 +733,10 @@ public final class LC {
 
     public static final KnownKey nio_imap_enabled = KnownKey.newKey(true);
     public static final KnownKey nio_pop3_enabled = KnownKey.newKey(true);
+
+    // TCP_NODELAY on accepted LMTP/IMAP/POP3 sockets: without it a reply written while the client's
+    // previous segment is unacked waits for the delayed ACK (~40 ms per pipelined LMTP message)
+    public static final KnownKey zimbra_tcp_server_nodelay = KnownKey.newKey(true);
 
     public static final KnownKey nio_max_write_queue_size = KnownKey.newKey(10000);
 
@@ -1600,6 +1613,16 @@ public final class LC {
 
     // Comma-delimited list of CIDR subnets or IP to which we always allow redirects.
     public static final KnownKey zimbra_proxy_servlet_whitelist = KnownKey.newKey("");
+
+    // Enables security validation for the 'fu' parameter to block unauthorized forward URLs
+    @Reloadable
+    public static final KnownKey zimbra_forward_servlet_url_validation_enabled = KnownKey.newKey(true);
+
+    // Comma-delimited list of absolute internal paths allowed for Forward servlet.
+    // Only exact matches are permitted.
+    // If empty, forwarding to internal paths is disabled and will throw forbidden (403) error
+    @Reloadable
+    public static final KnownKey zimbra_forward_servlet_allowed_paths = KnownKey.newKey("");
 
     static {
         // Automatically set the key name with the variable name.

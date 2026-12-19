@@ -72,6 +72,7 @@ import com.zimbra.cs.listeners.AuthListener;
 import com.zimbra.cs.service.AuthProvider;
 import com.zimbra.cs.service.util.JWTUtil;
 import com.zimbra.cs.servlet.CsrfFilter;
+import com.zimbra.cs.servlet.ZimbraInvalidLoginFilter;
 import com.zimbra.cs.servlet.util.CsrfUtil;
 import com.zimbra.cs.session.Session;
 import com.zimbra.cs.util.AccountUtil;
@@ -85,8 +86,27 @@ import com.zimbra.soap.ZimbraSoapContext;
  */
 public class Auth extends AccountDocumentHandler {
 
+    /**
+     * CVE-2026-93637: count every failed attempt on the HTTP request for ZimbraInvalidLoginFilter, also when
+     * the handler is invoked outside SoapEngine (GraphQL "authenticate"), and allow at most one failed
+     * attempt per HTTP request so batched/aliased requests cannot test many passwords at once.
+     */
     @Override
     public Element handle(Element request, Map<String, Object> context) throws ServiceException {
+        ServletRequest httpReq = (ServletRequest) context.get(SoapServlet.SERVLET_REQUEST);
+        if (ZimbraInvalidLoginFilter.getAuthFailureCount(httpReq) > 0) {
+            ZimbraInvalidLoginFilter.recordAuthFailure(httpReq);
+            throw AuthFailedServiceException.AUTH_FAILED("only one failed authentication allowed per request");
+        }
+        try {
+            return doHandle(request, context);
+        } catch (AuthFailedServiceException e) {
+            ZimbraInvalidLoginFilter.recordAuthFailure(httpReq);
+            throw e;
+        }
+    }
+
+    private Element doHandle(Element request, Map<String, Object> context) throws ServiceException {
         ZimbraSoapContext zsc = getZimbraSoapContext(context);
         Provisioning prov = Provisioning.getInstance();
 
@@ -316,7 +336,11 @@ public class Auth extends AccountDocumentHandler {
                 // authentication logic can be reached with either a password, or a 2FA auth token
                 if (usingTwoFactorAuth && twoFactorCode == null && (password != null || recoveryCode != null)) {
                     int mtaAuthPort = acct.getServer().getMtaAuthPort();
-                    boolean supportsAppSpecificPaswords =  acct.isFeatureAppSpecificPasswordsEnabled() && zsc.getPort() == mtaAuthPort;
+                    // CVE-2026-137845: zsc.getPort() Host basligindan gelir (nginx istemcinin Host'unu iletir);
+                    // MTA yolu yalniz istegin gercekten MTA auth baglayicisina (yerel port) gelmesiyle secilir.
+                    ServletRequest portReq = (ServletRequest) context.get(SoapServlet.SERVLET_REQUEST);
+                    int localPort = portReq != null ? portReq.getLocalPort() : -1;
+                    boolean supportsAppSpecificPaswords =  acct.isFeatureAppSpecificPasswordsEnabled() && localPort == mtaAuthPort;
                     if (supportsAppSpecificPaswords && password != null) {
                         // if we are here, it means we are authenticating SMTP,
                         // so app-specific passwords are accepted. Other protocols (pop, imap)

@@ -75,4 +75,21 @@ public class CalendarItemTest {
         Assert.assertEquals(calItem.getPrevFolders(), (SEQ+2)+":" + Mailbox.ID_FOLDER_TRASH);
         Assert.assertEquals(calItem.mData.getPrevFolders(), calItem.getPrevFolders());
     }
+
+    /**
+     * CVE-2026-93627/93628/93629: iTIP sender must be allowed to act as ORGANIZER/ATTENDEE.
+     */
+    @Test
+    public void testIsItipSenderAuthorized() throws Exception {
+        // same address, case-insensitive
+        Assert.assertTrue(CalendarItem.isItipSenderAuthorized("Boss@Example.com", "attacker@evil.com", "boss@example.com"));
+        Assert.assertTrue(CalendarItem.isItipSenderAuthorized("test@zimbra.com", "TEST@zimbra.com"));
+        // forged organizer/attendee
+        Assert.assertFalse(CalendarItem.isItipSenderAuthorized("boss@example.com", "attacker@evil.com"));
+        Assert.assertFalse(CalendarItem.isItipSenderAuthorized("test@zimbra.com", "attacker@evil.com", null));
+        // missing identity never matches
+        Assert.assertFalse(CalendarItem.isItipSenderAuthorized("test@zimbra.com", (String) null));
+        Assert.assertFalse(CalendarItem.isItipSenderAuthorized("test@zimbra.com", ""));
+        Assert.assertFalse(CalendarItem.isItipSenderAuthorized(null, "test@zimbra.com"));
+    }
 }

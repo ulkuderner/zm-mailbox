@@ -9,7 +9,7 @@
 @font-face
 	{font-family:"\@ＭＳ ゴシック";
 	panose-1:2 11 6 9 7 2 5 8 2 4;}
-/* Style Definitions */
+
 p.MsoNormal, li.MsoNormal, div.MsoNormal
 	{margin:0mm;
 	margin-bottom:.0001pt;
@@ -32,7 +32,7 @@ span.17
 .MsoChpDefault
 	{mso-style-type:export-only;
 	font-family:"Arial",sans-serif;}
-/* Page Definitions */
+
 @page WordSection1
 	{size:612.0pt 792.0pt;
 	margin:99.25pt 30.0mm 30.0mm 30.0mm;}

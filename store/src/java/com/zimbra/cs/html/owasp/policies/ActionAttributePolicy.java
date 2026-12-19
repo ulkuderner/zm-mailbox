@@ -16,13 +16,11 @@
  */
 package com.zimbra.cs.html.owasp.policies;
 
-import java.net.MalformedURLException;
-import java.net.URL;
-
 import org.owasp.html.AttributePolicy;
 
 import com.zimbra.common.localconfig.DebugConfig;
 import com.zimbra.common.util.ZimbraLog;
+import com.zimbra.cs.html.FormActionHostCheck;
 import com.zimbra.cs.html.owasp.OwaspHtmlSanitizer;
 import com.zimbra.cs.html.owasp.OwaspThreadLocal;
 
@@ -39,18 +37,10 @@ public class ActionAttributePolicy implements AttributePolicy {
         if (threadLocalInstance != null) {
             reqVirtualHost = OwaspHtmlSanitizer.zThreadLocal.get().getVHost();
         }
-        if (sameHostFormPostCheck && reqVirtualHost != null) {
-            try {
-                URL url = new URL(value);
-                String formActionHost = url.getHost().toLowerCase();
-
-                if (formActionHost.equalsIgnoreCase(reqVirtualHost)) {
-                    value = value.replace(formActionHost, "SAMEHOSTFORMPOST-BLOCKED");
-                }
-            } catch (MalformedURLException e) {
-                ZimbraLog.soap.warn("Error parsing URL, possible relative URL." + e.getMessage());
-                value = "SAMEHOSTFORMPOST-BLOCKED";
-            }
+        if (sameHostFormPostCheck && reqVirtualHost != null
+                && FormActionHostCheck.isSameHostOrUnsafe(value, reqVirtualHost)) {
+            ZimbraLog.soap.info("Blocked FORM action that targets the request host or is relative/undecodable.");
+            value = FormActionHostCheck.BLOCKED;
         }
         return value;
     }

@@ -60,6 +60,7 @@ import org.dom4j.QName;
 
 import com.google.common.base.Strings;
 import com.google.common.net.HttpHeaders;
+import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.auth.ZAuthToken;
 import com.zimbra.common.soap.W3cDomUtil;
 import com.zimbra.common.soap.XmlParseException;
@@ -179,15 +180,64 @@ public class WebDavClient {
         return new HttpInputStream(response);
     }
 
+    /**
+     * CVE-2026-93632: url, DavRequest.getHttpMethod ile ayni sekilde kurulur (mutlak ise oldugu gibi, degilse
+     * mBaseUrl + url) ve sonucun sema/host/port'u mBaseUrl ile karsilastirilir. Goreli deger yalniz tek '/' ile
+     * baslayabilir; kullanici bilgisi (user@host) reddedilir. LC zimbra_dav_client_same_origin=false eski davranis.
+     */
+    public boolean isSameOrigin(String url) {
+        return !LC.zimbra_dav_client_same_origin.booleanValue() || isSameOrigin(mBaseUrl, url);
+    }
+
+    static boolean isSameOrigin(String baseUrl, String url) {
+        if (url == null) {
+            return false;
+        }
+        String built;
+        try {
+            new java.net.URL(url);
+            built = url;
+        } catch (java.net.MalformedURLException e) {
+            if (!url.startsWith("/") || url.startsWith("//") || url.indexOf('\\') >= 0) {
+                return false;
+            }
+            built = baseUrl + url;
+        }
+        return sameOrigin(baseUrl, built);
+    }
+
+    static boolean sameOrigin(String baseUrl, String built) {
+        try {
+            java.net.URI u = new java.net.URI(built);
+            java.net.URI b = new java.net.URI(baseUrl);
+            if (u.getRawUserInfo() != null || u.getHost() == null || b.getHost() == null
+                    || u.getScheme() == null || !u.getScheme().equalsIgnoreCase(b.getScheme())) {
+                return false;
+            }
+            return u.getHost().equalsIgnoreCase(b.getHost()) && effectivePort(u) == effectivePort(b);
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    private static int effectivePort(java.net.URI u) {
+        if (u.getPort() != -1) {
+            return u.getPort();
+        }
+        return "https".equalsIgnoreCase(u.getScheme()) ? 443 : 80;
+    }
+
     protected HttpResponse executeFollowRedirect(DavRequest req) throws IOException, HttpException {
         HttpResponse response = null;
         boolean done = false;
+        int redirects = 0;
         while (!done) {
             response = execute(req);
             int ret = response.getStatusLine().getStatusCode();
             if (ret == HttpStatus.SC_MOVED_PERMANENTLY || ret == HttpStatus.SC_MOVED_TEMPORARILY) {
                 Header newLocation = response.getFirstHeader("Location");
-                if (newLocation != null) {
+                // CVE-2026-93632: yonlendirme yalniz ayni kokene ve sinirli sayida izlenir
+                if (newLocation != null && redirects++ < 5 && isSameOrigin(newLocation.getValue())) {
                     String uri = newLocation.getValue();
                     ZimbraLog.dav.debug("redirect to new url = "+uri);
                     EntityUtils.consume(response.getEntity());
@@ -260,6 +310,10 @@ public class WebDavClient {
     }
 
     protected HttpResponse executeMethod(HttpRequestBase m, Depth d, String bodyForLogging) throws IOException, HttpException {
+        // CVE-2026-93632: gercekte kurulan istek adresi son kez denetlenir (tek gecis noktasi)
+        if (LC.zimbra_dav_client_same_origin.booleanValue() && !sameOrigin(mBaseUrl, m.getURI().toString())) {
+            throw new IOException("cross-origin WebDAV request refused: " + m.getURI().getHost());
+        }
         
           
         Registry<AuthSchemeProvider> authSchemeRegistry = RegistryBuilder.<AuthSchemeProvider>create()

@@ -18,9 +18,11 @@
 package com.zimbra.soap;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import javax.servlet.http.HttpServletRequest;
 
@@ -29,9 +31,11 @@ import com.zimbra.soap.mail.message.ModifyFilterRulesRequest;
 import com.zimbra.soap.mail.message.ModifyOutgoingFilterRulesRequest;
 import com.zimbra.soap.mail.type.FilterAction;
 import com.zimbra.soap.mail.type.FilterRule;
+import com.zimbra.soap.mail.type.NestedRule;
 import org.dom4j.QName;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Strings;
 import com.zimbra.common.account.Key;
 import com.zimbra.common.account.Key.AccountBy;
 import com.zimbra.common.service.ServiceException;
@@ -272,10 +276,16 @@ public abstract class DocumentHandler {
      * On basis of attribute zimbraFeatureMailForwardingInFiltersEnabled.
      * If zimbraFeatureMailForwardingInFiltersEnabled is disabled, mail forwarding filter creation should be restricted.
      */
+    /**
+     * CVE-2026-50055: with zimbraFeatureMailForwardingInFiltersEnabled=FALSE every action that can send
+     * message content to an outside address (redirect, notify, RFC 5435 notify) is a forwarding action,
+     * including actions inside nested rules. A rule is still accepted unchanged if an existing rule with
+     * the same name already has the same forwarding targets (admin-provisioned rules keep working).
+     */
     public boolean checkForwardFilterAttr(Account account, List<FilterRule> filterRules, String filterRuleType) throws ServiceException {
         if (!account.isFeatureMailForwardingInFiltersEnabled() && !filterRules.isEmpty()) {
             for (FilterRule filterRule:filterRules) {
-                if (Objects.requireNonNull(filterRule.getFilterActions()).stream().anyMatch(FilterAction.RedirectAction.class::isInstance)  && !checkIfFilterAlreadyExists(filterRule, account, filterRuleType)) {
+                if (!getForwardTargets(filterRule).isEmpty() && !checkIfFilterAlreadyExists(filterRule, account, filterRuleType)) {
                     return false;
                 }
             }
@@ -295,21 +305,32 @@ public abstract class DocumentHandler {
     }
 
     public boolean isFilterActionSame(FilterRule filterRule, FilterRule existingFilterRule) {
-        List<FilterAction> filterActions = filterRule.getFilterActions();
-        List<FilterAction> existingFilterActions = existingFilterRule.getFilterActions();
-        if (filterActions == null || existingFilterActions == null) {
-            return false;
-        }
+        return getForwardTargets(existingFilterRule).containsAll(getForwardTargets(filterRule));
+    }
 
-        for (FilterAction filterAction : filterActions) {
-            if (filterAction instanceof FilterAction.RedirectAction) {
-                String redirectAddress = ((FilterAction.RedirectAction) filterAction).getAddress();
-                if (redirectAddress != null && existingFilterActions.stream().filter(action -> action instanceof FilterAction.RedirectAction).noneMatch(action -> redirectAddress.equals(((FilterAction.RedirectAction) action).getAddress()))) {
-                    return false;
-                }
+    /** Forwarding targets of a rule and all of its nested rules, e.g. "redirect:a@b", "notify:a@b". */
+    private static Set<String> getForwardTargets(FilterRule filterRule) {
+        Set<String> targets = new HashSet<String>();
+        addForwardTargets(filterRule.getFilterActions(), targets);
+        for (NestedRule child = filterRule.getChild(); child != null; child = child.getChild()) {
+            addForwardTargets(child.getFilterActions(), targets);
+        }
+        return targets;
+    }
+
+    private static void addForwardTargets(List<FilterAction> actions, Set<String> targets) {
+        if (actions == null) {
+            return;
+        }
+        for (FilterAction action : actions) {
+            if (action instanceof FilterAction.RedirectAction) {
+                targets.add("redirect:" + Strings.nullToEmpty(((FilterAction.RedirectAction) action).getAddress()).toLowerCase());
+            } else if (action instanceof FilterAction.NotifyAction) {
+                targets.add("notify:" + Strings.nullToEmpty(((FilterAction.NotifyAction) action).getAddress()).toLowerCase());
+            } else if (action instanceof FilterAction.RFCCompliantNotifyAction) {
+                targets.add("enotify:" + Strings.nullToEmpty(((FilterAction.RFCCompliantNotifyAction) action).getMethod()).toLowerCase());
             }
         }
-        return true;
     }
 
     /** Returns whether domain admin auth is sufficient to run this command.

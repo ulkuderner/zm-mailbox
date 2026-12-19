@@ -67,6 +67,7 @@ import com.zimbra.common.util.StringUtil;
 import com.zimbra.common.util.ZimbraLog;
 import com.zimbra.common.zmime.ZMimeBodyPart;
 import com.zimbra.common.zmime.ZMimeMultipart;
+import com.zimbra.cs.account.AccessManager;
 import com.zimbra.cs.account.Account;
 import com.zimbra.cs.account.CalendarResource;
 import com.zimbra.cs.account.Provisioning;
@@ -104,6 +105,7 @@ import com.zimbra.cs.session.PendingModifications.Change;
 import com.zimbra.cs.store.MailboxBlob;
 import com.zimbra.cs.store.StagedBlob;
 import com.zimbra.cs.store.StoreManager;
+import com.zimbra.cs.util.AccountUtil;
 import com.zimbra.cs.util.AccountUtil.AccountAddressMatcher;
 import com.zimbra.cs.util.JMSession;
 import com.zimbra.soap.mail.type.CalendarReply;
@@ -4393,6 +4395,54 @@ public abstract class CalendarItem extends MailItem {
             !acct.getBooleanAttr(Provisioning.A_zimbraPrefCalendarAllowForwardedInvite, true))
             return false;
         return true;
+    }
+
+    /**
+     * CVE-2026-93627/93628/93629: true if one of the given sender addresses (From/Sender header or
+     * authenticated user) may act as the iTIP principal, i.e. the ORGANIZER of an organizer method or
+     * the ATTENDEE of a REPLY.  Accepted: the same address; for a local principal, its aliases and
+     * accounts holding sendAs/sendOnBehalfOf on it.  An external principal only matches literally.
+     */
+    public static boolean isItipSenderAuthorized(String principalAddress, String... senderAddresses) {
+        if (principalAddress == null || principalAddress.trim().isEmpty() || senderAddresses == null) {
+            return false;
+        }
+        String principal = principalAddress.trim();
+        Provisioning prov = Provisioning.getInstance();
+        Account principalAcct = null;
+        try {
+            principalAcct = prov.get(AccountBy.name, principal);
+        } catch (ServiceException e) {
+            ZimbraLog.calendar.debug("unable to look up iTIP principal %s", principal, e);
+        }
+        for (String sender : senderAddresses) {
+            if (sender == null || sender.trim().isEmpty()) {
+                continue;
+            }
+            sender = sender.trim();
+            if (sender.equalsIgnoreCase(principal)) {
+                return true;
+            }
+            if (principalAcct == null) {
+                continue;
+            }
+            try {
+                if (AccountUtil.addressMatchesAccount(principalAcct, sender)) {
+                    return true;
+                }
+                Account senderAcct = prov.get(AccountBy.name, sender);
+                if (senderAcct != null) {
+                    AccessManager accessMgr = AccessManager.getInstance();
+                    if (accessMgr.canSendAs(senderAcct, principalAcct, principal, false) ||
+                        accessMgr.canSendOnBehalfOf(senderAcct, principalAcct, principal, false)) {
+                        return true;
+                    }
+                }
+            } catch (ServiceException e) {
+                ZimbraLog.calendar.debug("unable to check sender %s for iTIP principal %s", sender, principal, e);
+            }
+        }
+        return false;
     }
 
     @Override

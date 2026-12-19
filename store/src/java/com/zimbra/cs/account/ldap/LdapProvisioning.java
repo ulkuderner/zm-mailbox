@@ -5790,7 +5790,7 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
                 String searchDn = (String) attrs.get(Provisioning.A_zimbraAuthLdapSearchBindDn);
                 String searchBase = (String) attrs.get(Provisioning.A_zimbraAuthLdapSearchBase);
                 if (searchBase == null) searchBase = "";
-                searchFilter = LdapUtil.computeDn(name, searchFilter);
+                searchFilter = LdapUtil.computeSearchFilter(name, searchFilter);
                 if (ZimbraLog.account.isDebugEnabled()) ZimbraLog.account.debug("auth with search filter of "+searchFilter);
                 ldapAuthenticate(url, requireStartTLS, password, searchBase, searchFilter, searchDn, searchPassword);
                 return new Provisioning.Result(Check.STATUS_OK, "", searchFilter);
@@ -5894,7 +5894,7 @@ public class LdapProvisioning extends LdapProv implements CacheAwareProvisioning
                 if (searchBase == null) {
                     searchBase = "";
                 }
-                searchFilter = LdapUtil.computeDn(principal, searchFilter);
+                searchFilter = LdapUtil.computeSearchFilter(principal, searchFilter);
                 ZimbraLog.account.debug("auth with search filter of "+searchFilter);
                 ldapAuthenticate(url, requireStartTLS, password, searchBase, searchFilter, searchDn, searchPassword);
                 return;

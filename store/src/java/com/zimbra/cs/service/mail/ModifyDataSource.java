@@ -82,6 +82,7 @@ public class ModifyDataSource extends MailDocumentHandler {
 
         value = eDataSource.getAttribute(MailConstants.A_DS_HOST, null);
         if (value != null && !value.equals(ds.getHost())) {
+            TestDataSource.checkHost(value);
             dsAttrs.put(Provisioning.A_zimbraDataSourceHost, value);
         }
 
@@ -262,6 +263,8 @@ public class ModifyDataSource extends MailDocumentHandler {
     public static void validateDataSourceEmail(Account account, Element eDataSource)
     throws ServiceException {
         String dsEmailAddr = eDataSource.getAttribute(MailConstants.A_DS_EMAIL_ADDRESS, null);
+        // CVE-2026-115785: no CR/LF or anything but a single plain address (ends up in MAIL FROM)
+        DataSourceManager.validateEmailAddress(dsEmailAddr);
         if (!StringUtil.isNullOrEmpty(dsEmailAddr)) {
             for (DataSource ds : account.getAllDataSources()) {
                 if (dsEmailAddr.equals(ds.getEmailAddress())) {

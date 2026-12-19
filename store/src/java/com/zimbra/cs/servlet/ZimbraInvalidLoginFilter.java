@@ -52,6 +52,25 @@ public class ZimbraInvalidLoginFilter extends DoSFilter {
     private int reinstateIpTaskIntervalInMin;
     private static final int MIN_TO_MS = 60 * 1000;
     public static final String AUTH_FAILED = "auth.failed";
+    /** CVE-2026-93637: number of failed authentications inside one HTTP request (GraphQL aliases, batches). */
+    public static final String AUTH_FAILED_COUNT = "auth.failed.count";
+
+    /**
+     * Records one failed authentication on the HTTP request. Called by the Auth handler itself, so
+     * paths that bypass SoapEngine's fault handling (GraphQL) are counted too, once per attempt.
+     */
+    public static void recordAuthFailure(ServletRequest req) {
+        if (req == null) {
+            return;
+        }
+        req.setAttribute(AUTH_FAILED, Boolean.TRUE);
+        req.setAttribute(AUTH_FAILED_COUNT, getAuthFailureCount(req) + 1);
+    }
+
+    public static int getAuthFailureCount(ServletRequest req) {
+        Object count = req == null ? null : req.getAttribute(AUTH_FAILED_COUNT);
+        return count instanceof Integer ? (Integer) count : 0;
+    }
     public int maxSizeOfFailedIpDb;
     public int DEFAULT_SIZE_OF_FAILED_IP_DB = 7000; // Considering we do not want to exceed 1MB of data
 
@@ -146,7 +165,9 @@ public class ZimbraInvalidLoginFilter extends DoSFilter {
                         count = this.numberOfFailedOccurence.get(clientIp);
                     }
 
-                    if (count.incrementAndGet() > maxFailedLogin) {
+                    // each failed attempt counts, not each HTTP request (CVE-2026-93637)
+                    int failures = Math.max(1, getAuthFailureCount(req));
+                    if (count.addAndGet(failures) > maxFailedLogin) {
                         this.numberOfFailedOccurence.put(clientIp, count);
                         suspiciousIpAddrLastAttempt.put(clientIp,
                             System.currentTimeMillis());

@@ -34,6 +34,8 @@ import java.util.concurrent.ExecutorService;
 import javax.mail.MessagingException;
 import javax.mail.Session;
 import javax.mail.Transport;
+import javax.mail.internet.AddressException;
+import javax.mail.internet.InternetAddress;
 
 import org.apache.http.HttpResponse;
 import org.apache.http.HttpStatus;
@@ -273,6 +275,7 @@ public class DataSourceManager {
                 Session session = JMSession.getSession(ds);
                 Transport smtp = session.getTransport();
                 String emailAddress = ds.getEmailAddress();
+                validateEmailAddress(emailAddress);
                 if (smtp instanceof SmtpTransport) {
                     test((SmtpTransport) smtp, emailAddress);
                 } else {
@@ -286,6 +289,32 @@ public class DataSourceManager {
         } catch (Exception e) {
             ZimbraLog.datasource.info("Test failed: %s", ds, e);
             throw ServiceException.INVALID_REQUEST("Datasource test failed", e);
+        }
+    }
+
+    /**
+     * CVE-2026-115785: the data source email address is used verbatim in the SMTP envelope
+     * (MAIL FROM) when a data source is tested. Reject control characters (CR/LF/NUL...) and
+     * anything that is not exactly one syntactically valid address, so it cannot carry
+     * additional SMTP commands.
+     */
+    public static void validateEmailAddress(String addr) throws ServiceException {
+        if (StringUtil.isNullOrEmpty(addr)) {
+            return;
+        }
+        for (int i = 0; i < addr.length(); i++) {
+            char c = addr.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                throw ServiceException.INVALID_REQUEST("invalid data source email address", null);
+            }
+        }
+        try {
+            InternetAddress ia = new InternetAddress(addr, true);
+            if (!addr.equals(ia.getAddress())) {
+                throw ServiceException.INVALID_REQUEST("invalid data source email address: " + addr, null);
+            }
+        } catch (AddressException e) {
+            throw ServiceException.INVALID_REQUEST("invalid data source email address: " + addr, e);
         }
     }
 

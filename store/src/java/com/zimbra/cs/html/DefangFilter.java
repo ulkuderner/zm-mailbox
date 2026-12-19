@@ -17,10 +17,8 @@
 
 package com.zimbra.cs.html;
 
-import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.URL;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -840,22 +838,10 @@ public class DefangFilter extends DefaultFilter {
         }
 
         if (aName.equalsIgnoreCase("action") && sameHostFormPostCheck == true && this.reqVirtualHost != null) {
-            try {
-                URL url = new URL(value);
-                 String formActionHost = url.getHost().toLowerCase();
-
-                if (formActionHost.equalsIgnoreCase(reqVirtualHost)) {
-                    value = value.replace(formActionHost, "SAMEHOSTFORMPOST-BLOCKED");
-                    attributes.setValue(i, value);
-                }
-            } catch (MalformedURLException e) {
-                ZimbraLog.soap
-                    .info("Failure while trying to block mailicious code. Check for URL "
-                        + " match between the host and the action URL of a FORM."
-                        + "Error parsing URL, possible relative URL." + e.getMessage());
-                attributes.setValue(i, "SAMEHOSTFORMPOST-BLOCKED");
+            if (FormActionHostCheck.isSameHostOrUnsafe(value, reqVirtualHost)) {
+                ZimbraLog.soap.info("Blocked FORM action that targets the request host or is relative/undecodable.");
+                attributes.setValue(i, FormActionHostCheck.BLOCKED);
             }
-
         }
     }
 
@@ -882,9 +868,15 @@ public class DefangFilter extends DefaultFilter {
                 sanitizedStrg.append(c[i]);
             }
         }
-        //Append the asciiData to the sanitizedStrg
-        sanitizedStrg.append(asciiData);
-        return sanitizedStrg.toString();
+        // CVE-2026-93633: the trailing ASCII segment must be sanitized too
+        String tail = asciiData.toString();
+        if (!StringUtil.isNullOrEmpty(tail)) {
+            sanitizedStrg.append(sanitizeStyleValue(tail));
+        }
+        // A function call split by a non-ASCII char (url(...) with a non-ASCII char inside) is not
+        // seen by the per-segment pass; sanitizeStyleValue works in bounded chunks,
+        // so a final pass over the whole value is safe.
+        return sanitizeStyleValue(sanitizedStrg.toString());
     }
 
 }

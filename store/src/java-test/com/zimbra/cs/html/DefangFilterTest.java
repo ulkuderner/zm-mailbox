@@ -1278,6 +1278,29 @@ public class DefangFilterTest {
         Assert.assertTrue(result.equals(expectedResult));
     }
 
+    /**
+     * CVE-2026-93633: the ASCII segment after the last non-ASCII char, and a
+     * function call split by a non-ASCII char, must be sanitized as well.
+     */
+    @Test
+    public void testCve202693633NonAsciiStyleSegments() throws Exception {
+        DefangFilter filter = new DefangFilter(false);
+        String result = filter.extractAndSanitizeAsciiData(
+            "p { font-family: \"\u00e9\"; }\ndiv { background: url(http://evil.example/a.png); }");
+        Assert.assertFalse(result, result.contains("evil.example"));
+        Assert.assertTrue(result, result.contains("\u00e9"));
+
+        result = filter.extractAndSanitizeAsciiData(
+            "div { background: url(http://evil.example/\u00e9.png); }");
+        Assert.assertFalse(result, result.contains("evil.example"));
+
+        String html = "<style type=\"text/css\">p { font-family: \"\u00e9\"; }"
+            + " div { background-image: url(https://evil.example/t.png); }</style>";
+        InputStream htmlStream = new ByteArrayInputStream(html.getBytes("UTF-8"));
+        result = DefangFactory.getDefanger(MimeConstants.CT_APPLICATION_ZIMBRA_DOC).defang(htmlStream, true);
+        Assert.assertFalse(result, result.contains("evil.example"));
+    }
+
 
     @Test
     public void testBug101813() throws Exception {

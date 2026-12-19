@@ -91,11 +91,8 @@ public class XHtmlDocumentHandler extends DefaultHandler {
     @Override
     public void processingInstruction(String target, String data)
             throws SAXException {
-        try {
-            out.append("<?").append(target).append(" ").append(data).append("?>");
-        } catch (IOException e) {
-           throw new SAXException(e);
-        }
+        // CVE-2026-137837: <?xml-stylesheet href="data:..."?> tarayicida XSLT calistirir (temizleyiciden sonra
+        // HTML uretir). Isleme talimatlari temizlenmis ciktiya hic yazilmaz; XML bildirimi startDocument'ta.
     }
 
     @Override
@@ -131,11 +128,7 @@ public class XHtmlDocumentHandler extends DefaultHandler {
         }
         try {
             // output any text that might need outputing
-            if(textBuffer.length() > 0)
-            {
-                out.append(textBuffer);
-                textBuffer = new StringBuffer();
-            }
+            flushTextBuffer();
             out.append("<");
             out.append(eName);
             if (attrs != null) {
@@ -145,8 +138,10 @@ public class XHtmlDocumentHandler extends DefaultHandler {
                     // just skip this attribute
                     continue;
                 }
+                String rawValue = attrs.getValue(i);
+                String escapedValue = escapeAttributeValue(rawValue);
                 out.append(" ");
-                out.append(aName+"=\""+attrs.getValue(i)+"\"");
+                out.append(aName+"=\""+escapedValue+"\"");
               }
             }
             out.append(">");
@@ -155,6 +150,30 @@ public class XHtmlDocumentHandler extends DefaultHandler {
             throw new SAXException(e);
         }
     }
+    // CVE-2026-137836: SAX karakter referanslarini cozmus olarak verir; metin dugumu kacislanmadan yazilirsa
+    // &lt;svg onload=...&gt; gercek eleman olur.
+    private static String escapeTextValue(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private void flushTextBuffer() throws IOException {
+        if (textBuffer.length() > 0) {
+            out.append(escapeTextValue(textBuffer.toString()));
+            textBuffer = new StringBuffer();
+        }
+    }
+
+    private static String escapeAttributeValue(String value) {
+        if (value == null) return "";
+        return value
+            .replace("&", "&amp;")
+            .replace("\"", "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("'", "&#39;");
+    }
+
     @Override
     public void endElement(String namespaceURI,
             String sName, // simple name
@@ -171,11 +190,7 @@ public class XHtmlDocumentHandler extends DefaultHandler {
 
         try {
             // output any text that might need outputting
-            if(textBuffer.length() > 0)
-            {
-                out.append(textBuffer);
-                textBuffer = new StringBuffer();
-            }
+            flushTextBuffer();
             out.append("</").append(eName).append(">");
         } catch (IOException e) {
             throw new SAXException(e);

@@ -437,7 +437,7 @@ public class ItemAction extends MailDocumentHandler {
                     req.setOwnerAccountId(doc.getAccountId());
                     req.setContentType(doc.getContentType());
                     Element Sharedrequest = JaxbUtil.jaxbToElement(req);
-                    proxyRequest(Sharedrequest, context, grant.getGranteeId());
+                    Mailbox.sendFileSharedWithMe(grant.getGranteeId(), Sharedrequest);
                 }
             }
         }

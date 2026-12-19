@@ -19,6 +19,7 @@ package com.zimbra.cs.service.mail;
 import com.zimbra.common.account.Key.DataSourceBy;
 import com.zimbra.common.account.ZAttrProvisioning.DataSourceAuthMechanism;
 import com.zimbra.soap.admin.type.DataSourceType;
+import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.service.ServiceException;
 import com.zimbra.common.soap.Element;
 import com.zimbra.common.soap.MailConstants;
@@ -29,6 +30,8 @@ import com.zimbra.cs.account.Provisioning;
 import com.zimbra.cs.datasource.DataSourceManager;
 import com.zimbra.soap.ZimbraSoapContext;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -145,6 +148,7 @@ public class TestDataSource extends MailDocumentHandler {
 
         // Perform test and assemble response
 
+        checkHost((String) testAttrs.get(Provisioning.A_zimbraDataSourceHost));
         DataSource ds = new DataSource(account, type, "Test", testId, testAttrs, null);
 
         String error = null;
@@ -167,5 +171,62 @@ public class TestDataSource extends MailDocumentHandler {
             throw ServiceException.INVALID_REQUEST("DataSource test failed with error: " + error,
                 null);
         }
+    }
+
+    /**
+     * CVE-2026-93632: kullanicinin veri kaynagi (test, olusturma, degistirme) sunucu icindeki/ic agdaki adreslere
+     * baglanti actiramaz: loopback, joker, link-local (169.254.169.254 metadata dahil), multicast, ozel ag
+     * (RFC 1918, fec0::/10, ULA fc00::/7), CGNAT 100.64/10, 0/8, 240/4, IPv4-mapped bicimleri (Java Inet4'e cevirir).
+     * Ad cozulemezse reddedilir (fail-closed). Ic IMAP/POP sunucusundan aktarim gerekiyorsa:
+     * zmlocalconfig -e zimbra_datasource_block_internal_hosts=false (varsayilan true).
+     * shortcut: adres kayit/test aninda dogrulanir, baglanti aninda degil (DNS rebinding); tam koruma posta
+     * sunucusu cikis guvenlik duvari. Baglayicilarin (IMAP/POP3/SMTP/CalDAV) her biri ayri yol; tekine indirmek genis degisiklik.
+     */
+    static void checkHost(String host) throws ServiceException {
+        if (host == null || host.trim().isEmpty() || !LC.zimbra_datasource_block_internal_hosts.booleanValue()) {
+            return;
+        }
+        InetAddress[] addrs;
+        try {
+            addrs = InetAddress.getAllByName(host.trim());
+        } catch (UnknownHostException e) {
+            throw ServiceException.INVALID_REQUEST("data source host cannot be resolved: " + host, null);
+        }
+        for (InetAddress a : addrs) {
+            if (isInternalAddress(a)) {
+                throw ServiceException.INVALID_REQUEST("data source host not allowed: " + host, null);
+            }
+        }
+    }
+
+    static boolean isInternalAddress(InetAddress a) {
+        if (a.isLoopbackAddress() || a.isAnyLocalAddress() || a.isLinkLocalAddress() || a.isMulticastAddress()
+                || a.isSiteLocalAddress()) {
+            return true;
+        }
+        byte[] b = a.getAddress();
+        if (b.length == 4) {
+            int b0 = b[0] & 0xff, b1 = b[1] & 0xff;
+            return b0 == 0 || b0 >= 240 || (b0 == 100 && (b1 & 0xc0) == 64) || (b0 == 198 && (b1 & 0xfe) == 18);
+        }
+        if ((b[0] & 0xfe) == 0xfc) {
+            return true; // ULA fc00::/7
+        }
+        boolean v4tail = true; // ::a.b.c.d (IPv4-compatible) ve 64:ff9b::/96 (NAT64) gomulu IPv4
+        for (int i = 0; i < 12; i++) {
+            if (b[i] != 0) {
+                v4tail = false;
+                break;
+            }
+        }
+        boolean nat64 = (b[0] & 0xff) == 0 && (b[1] & 0xff) == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b;
+        if (v4tail || nat64) {
+            try {
+                return isInternalAddress(InetAddress.getByAddress(java.util.Arrays.copyOfRange(b, 12, 16)));
+            } catch (UnknownHostException e) {
+                return true;
+            }
+        }
+        return false;
     }
 }

@@ -640,10 +640,24 @@ public final class SmtpConnection extends MailConnection {
         if (from == null) {
             from = "";
         }
+        checkAddress(MAIL, from);
         Reply reply = sendCommand(MAIL, "FROM:" + normalizeAddress(from));
         if (!reply.isPositive()) {
             validRecipients.clear();
             throw new CommandFailedException(MAIL, reply.toString());
+        }
+    }
+
+    /**
+     * CVE-2026-115785: an envelope address must never carry CR, LF or other control characters,
+     * otherwise it can inject further SMTP commands into the session.
+     */
+    private static void checkAddress(String cmd, String addr) throws CommandFailedException {
+        for (int i = 0; i < addr.length(); i++) {
+            char c = addr.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                throw new CommandFailedException(cmd, "Invalid character in envelope address");
+            }
         }
     }
 
@@ -673,6 +687,7 @@ public final class SmtpConnection extends MailConnection {
             if (recipient == null) {
                 recipient = "";
             }
+            checkAddress(RCPT, recipient);
             String cmd = "TO:" + normalizeAddress(recipient);
             if (dsn != null)
                 cmd += " NOTIFY=" + dsn;

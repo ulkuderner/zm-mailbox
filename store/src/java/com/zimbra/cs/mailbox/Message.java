@@ -37,6 +37,7 @@ import com.zimbra.common.calendar.ZCalendar.ICalTok;
 import com.zimbra.common.calendar.ZCalendar.ZProperty;
 import com.zimbra.common.calendar.ZCalendar.ZVCalendar;
 import com.zimbra.common.localconfig.DebugConfig;
+import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.mailbox.Color;
 import com.zimbra.common.mime.InternetAddress;
 import com.zimbra.common.service.ServiceException;
@@ -1169,6 +1170,16 @@ public class Message extends MailItem {
                 return;
             }
             status.calItem = mMailbox.getCalendarItemByUid(octxt, cur.getUid());
+            if (applyToCalendar && !isItipSenderVerified(cur, methodTok, pm, status.calItem)) {
+                // CVE-2026-93627/93629: keep it as a plain invite message; don't touch the calendar.
+                CalendarItemInfo info = new CalendarItemInfo(CalendarItemInfo.CALITEM_ID_NONE, cur.getComponentNum(),
+                        cur, invChanges);
+                calendarItemInfos.add(info);
+                status.updatedMetadata = true;
+                status.calItem = null;
+                success = true;
+                return;
+            }
             if (applyToCalendar &&
                 !ICalTok.REPLY.equals(methodTok) && // replies are handled elsewhere (in Mailbox.addMessage())
                 !ICalTok.COUNTER.equals(methodTok) && !ICalTok.DECLINECOUNTER.equals(methodTok)) {
@@ -1281,6 +1292,51 @@ public class Message extends MailItem {
                 getMailbox().uncache(status.calItem);
             }
         }
+    }
+
+    /**
+     * CVE-2026-93627/93629: an organizer method (REQUEST/PUBLISH/CANCEL/ADD/DECLINECOUNTER) is applied to the
+     * calendar only if the From/Sender (or authenticated user) may act as the ORGANIZER of the incoming invite
+     * and as the ORGANIZER of the existing appointment with the same UID.  Controlled by LC
+     * calendar_verify_itip_sender.
+     */
+    private boolean isItipSenderVerified(Invite cur, ICalTok methodTok, ParsedMessage pm, CalendarItem existing)
+    throws ServiceException {
+        if (!LC.calendar_verify_itip_sender.booleanValue() || !Invite.isOrganizerMethod(methodTok)) {
+            return true;
+        }
+        List<String> principals = new ArrayList<String>(2);
+        ZOrganizer org = cur.getOrganizer();
+        if (org != null && !StringUtil.isNullOrEmpty(org.getAddress())) {
+            principals.add(org.getAddress());
+        }
+        if (existing != null) {
+            Invite prev = existing.getInvite(cur.getRecurId());
+            if (prev == null) {
+                prev = existing.getDefaultInviteOrNull();
+            }
+            ZOrganizer prevOrg = prev != null ? prev.getOrganizer() : null;
+            if (prevOrg != null && !StringUtil.isNullOrEmpty(prevOrg.getAddress())) {
+                principals.add(prevOrg.getAddress());
+            } else if (principals.isEmpty()) {
+                // Organizer-less appointment of this mailbox; only its owner may change it.
+                principals.add(getAccount().getName());
+            }
+        }
+        OperationContext octxt = getMailbox().getOperationContext();
+        String authUser = octxt != null && octxt.getAuthenticatedUser() != null ?
+                octxt.getAuthenticatedUser().getName() : null;
+        String fromEmail = pm.getSenderEmail(true);
+        String senderEmail = pm.getSenderEmail(false);
+        for (String principal : principals) {
+            if (!CalendarItem.isItipSenderAuthorized(principal, fromEmail, senderEmail, authUser)) {
+                ZimbraLog.calendar.warn(
+                        "Not applying %s for UID %s to calendar of %s: sender %s/%s is not authorized for organizer %s",
+                        methodTok, cur.getUid(), getAccount().getName(), fromEmail, senderEmail, principal);
+                return false;
+            }
+        }
+        return true;
     }
 
     void updateBlobData(MailboxBlob mblob) throws IOException, ServiceException {

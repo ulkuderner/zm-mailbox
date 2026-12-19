@@ -199,6 +199,13 @@ public abstract class TcpServer implements Runnable, Server {
         while (!shutdownRequested) {
             try {
                 Socket connection = serverSocket.accept();
+                if (LC.zimbra_tcp_server_nodelay.booleanValue()) {
+                    try {
+                        connection.setTcpNoDelay(true);
+                    } catch (SocketException e) {
+                        log.debug("cannot set TCP_NODELAY", e);
+                    }
+                }
                 warnIfNecessary();
                 ProtocolHandler handler = newProtocolHandler();
                 handler.setConnection(connection);

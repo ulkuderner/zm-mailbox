@@ -210,6 +210,12 @@ public class RemoteMailQueue {
         @Override
         public void error(Throwable t) {
             ZimbraLog.rmgmt.error("error when scanning mail queue " + mQueueName + " on host " + mServerName, t);
+            // Profelis: uzak komut read()'e hic ulasmadan dustugunde bayrak burada temizlenmezse
+            // sonraki her tarama mailboxd yeniden baslayana kadar ALREADY_IN_PROGRESS doner.
+            synchronized (mScanLock) {
+                mScanInProgress = false;
+                mScanLock.notifyAll();
+            }
         }
     }
 

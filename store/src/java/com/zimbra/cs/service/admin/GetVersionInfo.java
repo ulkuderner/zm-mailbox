@@ -37,9 +37,12 @@ public class GetVersionInfo extends AdminDocumentHandler {
         ZimbraSoapContext lc = getZimbraSoapContext(context);
 
         VersionInfo versionInfo = new VersionInfo();
-        String fullVersionInfo = BuildInfo.VERSION;
+        // Profelis: zmcontrol -v ile ayni paket surumu; okunamazsa stok VERSION.TYPE
+        String fullVersionInfo = BuildInfo.PACKAGE_VERSION != null ? BuildInfo.PACKAGE_VERSION : BuildInfo.VERSION;
         if (!StringUtil.isNullOrEmpty(BuildInfo.TYPE)) {
-            fullVersionInfo = fullVersionInfo + "." + BuildInfo.TYPE;
+            if (BuildInfo.PACKAGE_VERSION == null) {
+                fullVersionInfo = fullVersionInfo + "." + BuildInfo.TYPE;
+            }
             versionInfo.setType(BuildInfo.TYPE);
         }
         versionInfo.setVersion(fullVersionInfo);

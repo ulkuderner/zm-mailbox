@@ -167,6 +167,8 @@ public class AutoDiscoverServlet extends ZimbraServlet {
     //  </Autodiscover>
     //
     //
+    private static final int MAX_REQUEST_BYTES = 64 * 1024;
+
     @Override
     public void doPost(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
         ZimbraLog.clearContext();
@@ -175,7 +177,17 @@ public class AutoDiscoverServlet extends ZimbraServlet {
         log.info("Handling autodiscover request...");
 
         byte[] reqBytes = null;
-        reqBytes = ByteUtil.getContent(req.getInputStream(), req.getContentLength());
+        // CVE-2026-137857: kimlik dogrulamadan once ayristirilan govde sinirli (gercek istek < 2 KB)
+        if (req.getContentLength() > MAX_REQUEST_BYTES) {
+            sendError(resp, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, "Request too large");
+            return;
+        }
+        try {
+            reqBytes = ByteUtil.getContent(req.getInputStream(), req.getContentLength(), MAX_REQUEST_BYTES);
+        } catch (IOException e) {
+            sendError(resp, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, "Request too large");
+            return;
+        }
         if (reqBytes == null) {
             log.warn("No content found in the request");
             sendError(resp, 600, "No content found in the request");
@@ -203,16 +215,12 @@ public class AutoDiscoverServlet extends ZimbraServlet {
             Document doc = docBuilder.parse(new InputSource(new StringReader(content)));
             NodeList nList = doc.getElementsByTagName("Request");
 
-            for (int i = 0; i < nList.getLength(); i++) {
-                Node node = nList.item(i);
-                if (node.getNodeType() == Node.ELEMENT_NODE) {
-                    Element element = (Element) node;
-                    email = getTagValue("EMailAddress", element);
-                    responseSchema = getTagValue("AcceptableResponseSchema", element);
-
-                    if (email != null)
-                        break;
-                }
+            // CVE-2026-137857: ic ice Request ogelerinin her biri icin alt agac aramasi O(N^2);
+            // yalniz ilk Request degerlendirilir (gecerli istekte tek Request vardir).
+            if (nList.getLength() > 0 && nList.item(0).getNodeType() == Node.ELEMENT_NODE) {
+                Element element = (Element) nList.item(0);
+                email = getTagValue("EMailAddress", element);
+                responseSchema = getTagValue("AcceptableResponseSchema", element);
             }
         } catch (Exception e) {
             log.warn("cannot parse body: %s", content);

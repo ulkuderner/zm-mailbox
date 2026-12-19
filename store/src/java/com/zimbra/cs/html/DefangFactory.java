@@ -17,13 +17,13 @@
 package com.zimbra.cs.html;
 
 import com.google.common.base.Splitter;
-import com.zimbra.common.localconfig.KnownKey;
 import com.zimbra.common.localconfig.LC;
 import com.zimbra.common.mime.MimeConstants;
 import com.zimbra.cs.html.owasp.OwaspDefang;
-
+import com.zimbra.cs.mime.MimeTypeNormalizer;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -69,30 +69,47 @@ public class DefangFactory {
      * @return
      */
     public static BrowserDefang getDefanger(String contentType){
-        if(contentType == null) {
+        if (contentType == null) {
             return noopDefang;
         }
-        String contentTypeLowerCase = contentType.toLowerCase();
+        // ZS-166: temizleyici yalniz kesin ayristirilmis (normallestirilmis) turden, tam eslesmeyle secilir.
+        // XML ailesi HTML'den once (text/html+xml XML olarak islenir); html/xml benzeri bilinmeyen tur
+        // asla noop'a dusmez (fail-closed). Bozuk Content-Type normalize'da text/html olur.
+        String norm = MimeTypeNormalizer.normalize(contentType).toLowerCase(Locale.ENGLISH);
         boolean isOwaspEnabled = LC.zimbra_use_owasp_html_sanitizer.booleanValue();
-        if (contentTypeLowerCase.startsWith(MimeConstants.CT_TEXT_HTML) && isOwaspEnabled) {
-            return owaspDefang;
+        if (isXmlish(norm) ||
+            norm.equals(MimeConstants.CT_TEXT_XML) ||
+            norm.equals(MimeConstants.CT_APPLICATION_XHTML) ||
+            norm.equals(MimeConstants.CT_IMAGE_SVG) ||
+            norm.equals(MimeConstants.CT_TEXT_XML_LEGACY) ||
+            isDefangXmlContentType(norm)) {
+            return xhtmlDefang;
         }
-        if (contentTypeLowerCase.startsWith(MimeConstants.CT_TEXT_HTML) ||
-            contentTypeLowerCase.startsWith(MimeConstants.CT_APPLICATION_ZIMBRA_DOC) ||
-            contentTypeLowerCase.startsWith(MimeConstants.CT_APPLICATION_ZIMBRA_SLIDES) ||
-            contentTypeLowerCase.startsWith(MimeConstants.CT_APPLICATION_ZIMBRA_SPREADSHEET)) {
+        if (norm.equals(MimeConstants.CT_TEXT_HTML)) {
+            return isOwaspEnabled ? owaspDefang : htmlDefang;
+        }
+        if (norm.equals(MimeConstants.CT_APPLICATION_ZIMBRA_DOC) ||
+            norm.equals(MimeConstants.CT_APPLICATION_ZIMBRA_SLIDES) ||
+            norm.equals(MimeConstants.CT_APPLICATION_ZIMBRA_SPREADSHEET)) {
             return htmlDefang;
         }
-
-        if(contentTypeLowerCase.startsWith(MimeConstants.CT_TEXT_XML) ||
-           contentTypeLowerCase.startsWith(MimeConstants.CT_APPLICATION_XHTML) ||
-           contentTypeLowerCase.startsWith(MimeConstants.CT_IMAGE_SVG) ||
-           contentTypeLowerCase.startsWith(MimeConstants.CT_TEXT_XML_LEGACY) ||
-                isDefangXmlContentType(contentType)) {
-            return xhtmlDefang;
+        if (norm.endsWith("+html") || (norm.startsWith("text/") && norm.contains("html"))) {
+            return isOwaspEnabled ? owaspDefang : htmlDefang;
         }
         return noopDefang;
     }
+
+    // application/xml, *+xml ve text/*xml* turleri: tarayici XML/XSLT olarak isleyebilir. Ofis belgeleri
+    // (vnd.openxmlformats...) bu kurala girmez, onlar zaten satir ici cizilmez.
+    private static boolean isXmlish(String norm) {
+        return norm.equals("application/xml") || norm.endsWith("+xml") || (norm.startsWith("text/") && norm.contains("xml"));
+    }
+
+    /** true: bu tur satir ici sunulmadan once temizlenmeli (getDefanger noop degil). */
+    public static boolean needsDefang(String contentType) {
+        return contentType != null && getDefanger(contentType) != noopDefang;
+    }
+
 
     public static boolean isDefangXmlContentType(String contentType) {
         return  defangXmlContentTypes.contains(contentType);

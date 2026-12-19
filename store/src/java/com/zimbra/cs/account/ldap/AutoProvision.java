@@ -380,7 +380,7 @@ public abstract class AutoProvision {
                 if (searchBase == null) {
                     searchBase = LdapConstants.DN_ROOT_DSE;
                 }
-                String searchFilter = LdapUtil.computeDn(loginName, searchFilterTemplate);
+                String searchFilter = LdapUtil.computeSearchFilter(loginName, searchFilterTemplate);
                 ZimbraLog.autoprov.debug("AutoProvision: computed search filter" + searchFilter);
                 ZSearchResultEntry entry = prov.getHelper().searchForEntry(
                         searchBase, ZLdapFilterFactory.getInstance().fromFilterString(

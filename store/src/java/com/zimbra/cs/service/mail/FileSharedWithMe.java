@@ -24,6 +24,7 @@ import com.zimbra.common.soap.Element;
 import com.zimbra.common.soap.MailConstants;
 import com.zimbra.common.util.ZimbraLog;
 import com.zimbra.cs.account.Account;
+import com.zimbra.cs.account.AuthToken;
 import com.zimbra.cs.account.Provisioning;
 import com.zimbra.cs.mailbox.Mailbox;
 import com.zimbra.cs.mailbox.MailboxManager;
@@ -35,19 +36,21 @@ public class FileSharedWithMe extends MailDocumentHandler implements Delegatable
     private static final String REVOKE = "revoke";
     private static final String EDIT = "edit";
     private static final String CREATE = "create";
-    private static final String DOCUMENT_REVISION = "createDocumentRevision";
 
     public Element handle(Element request, Map<String, Object> context) throws ServiceException {
+        ZimbraSoapContext zsc = getZimbraSoapContext(context);
+        // CVE-2026-93634: this is an internal server-to-server request (SendShareNotification,
+        // ItemAction rename, document revision) whose metadata is trusted as-is. Those callers send it
+        // via Mailbox.sendFileSharedWithMe with the server's admin token; reject any other caller
+        // instead of skipping the delegated access check for it.
+        AuthToken at = zsc.getAuthToken();
+        if (at == null || !at.isAdmin()) {
+            ZimbraLog.mailbox.warn("FileSharedWithMe rejected: not an internal request (auth account %s)",
+                    zsc.getAuthtokenAccountId());
+            throw ServiceException.PERM_DENIED("FileSharedWithMe is an internal request");
+        }
         try {
-            ZimbraSoapContext zsc = getZimbraSoapContext(context);
-            String ownerAccountId = zsc.getAuthtokenAccountId();
             String granteeAccountID = zsc.getRequestedAccountId();
-            // check in place so that API cannot be invoked directly, second check for if
-            // call is from document revision
-            if (ownerAccountId.equals(granteeAccountID) && !DOCUMENT_REVISION.equals(zsc.getOriginalUserAgent())) {
-                ZimbraLog.mailbox.error("File sharer and grantee cannot be same", new Throwable("invalid request source"));
-                throw ServiceException.FAILURE("invalid request", new Throwable("invalid"));
-            }
             OperationContext octxt = getOperationContext(zsc, context);
             Account account = getRequestedAccount(zsc);
             Mailbox mbox = MailboxManager.getInstance().getMailboxByAccount(account, false);

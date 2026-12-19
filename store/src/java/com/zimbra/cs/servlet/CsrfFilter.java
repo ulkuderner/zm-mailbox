@@ -194,10 +194,35 @@ public class CsrfFilter implements Filter {
     }
 
 
+    /**
+     * Profelis: izinli referer host listesi her istekte okunur (stokta yalniz filtre init'inde, degisiklik
+     * mailboxd yeniden baslatmasi isterdi). Global liste + istegin virtual host'unun domain'indeki liste
+     * (NE 10.1.21 davranisi; SAML IdP'sinin capraz-site POST'u icin domain bazli izin). Config/domain
+     * Provisioning onbelleginden gelir, istek basina LDAP sorgusu yok.
+     */
+    private String[] currentAllowedRefHosts(HttpServletRequest req) {
+        java.util.LinkedHashSet<String> hosts = new java.util.LinkedHashSet<String>();
+        try {
+            Provisioning prov = Provisioning.getInstance();
+            hosts.addAll(Arrays.asList(prov.getConfig().getCsrfAllowedRefererHosts()));
+            String vhost = CsrfUtil.getRequestHost(req);
+            if (!StringUtil.isNullOrEmpty(vhost)) {
+                com.zimbra.cs.account.Domain d = prov.get(com.zimbra.common.account.Key.DomainBy.virtualHostname, vhost);
+                if (d != null) {
+                    hosts.addAll(Arrays.asList(d.getMultiAttr(Provisioning.A_zimbraCsrfAllowedRefererHosts)));
+                }
+            }
+        } catch (ServiceException e) {
+            ZimbraLog.misc.info("CSRF allowed referer hosts okunamadi, init listesi kullaniliyor: %s", e.getMessage());
+            return allowedRefHosts;
+        }
+        return hosts.toArray(new String[0]);
+    }
+
     private boolean allowReqBasedOnRefererHeaderCheck(HttpServletRequest req) {
 
         try {
-            if (CsrfUtil.isCsrfRequestBasedOnReferrer(req, allowedRefHosts)) {
+            if (CsrfUtil.isCsrfRequestBasedOnReferrer(req, currentAllowedRefHosts(req))) {
                 return false;
             }
         } catch (MalformedURLException e) {

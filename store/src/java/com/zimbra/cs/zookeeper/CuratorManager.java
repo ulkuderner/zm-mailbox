@@ -18,8 +18,6 @@
 package com.zimbra.cs.zookeeper;
 
 import java.io.UnsupportedEncodingException;
-import java.util.Collection;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -28,52 +26,32 @@ import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.framework.recipes.locks.InterProcessSemaphoreMutex;
 import org.apache.curator.retry.ExponentialBackoffRetry;
-import org.apache.curator.x.discovery.ServiceCache;
-import org.apache.curator.x.discovery.ServiceCacheBuilder;
-import org.apache.curator.x.discovery.ServiceDiscovery;
-import org.apache.curator.x.discovery.ServiceDiscoveryBuilder;
 import org.apache.curator.x.discovery.ServiceInstance;
-import org.apache.curator.x.discovery.details.JsonInstanceSerializer;
 
 import com.zimbra.common.service.ServiceException;
 import com.zimbra.cs.account.Provisioning;
 import com.zimbra.cs.account.Server;
-import com.zimbra.cs.util.IOUtil;
 
 public class CuratorManager {
 
     private final CuratorFramework client;
     private static CuratorManager instance = null;
-    private final ServiceDiscovery<Service> serviceDiscovery;
-    private final ServiceCache<Service> serviceCache;
-    private final ServiceInstance<Service> thisInstance;
+    private final MailboxServiceRegistry registry;
     private static boolean initialized = false;
 
     private static final String LOCKS = "/locks/";
     private static final String DATA = "/data/";
-    private static final String SERVICE = "/service";
 
     private CuratorManager(String zkAddress) throws Exception {
         RetryPolicy retryPolicy = new ExponentialBackoffRetry(1000, 3);
         client = CuratorFrameworkFactory.newClient(zkAddress, retryPolicy);
         Server server = Provisioning.getInstance().getLocalServer();
-        thisInstance = ServiceInstance.<Service> builder()
+        ServiceInstance<Service> thisInstance = ServiceInstance.<Service> builder()
                 .name(Provisioning.SERVICE_MAILBOX)
                 .payload(new Service(server.getId()))
                 .build();
-
-        JsonInstanceSerializer<Service> serializer = new JsonInstanceSerializer<Service>(
-                Service.class);
-
-        serviceDiscovery = ServiceDiscoveryBuilder.builder(Service.class)
-                .client(client)
-                .basePath(SERVICE)
-                .serializer(serializer)
-                .thisInstance(thisInstance).build();
-        ServiceCacheBuilder<Service> serviceCacheBuilder = serviceDiscovery
-                .serviceCacheBuilder()
-                .name(Provisioning.SERVICE_MAILBOX);
-        serviceCache = serviceCacheBuilder.build();
+        // not ServiceDiscoveryBuilder/ServiceCache: they need Jackson 1 and Guava < 21 (see MailboxServiceRegistry)
+        registry = new MailboxServiceRegistry(client, Provisioning.SERVICE_MAILBOX, thisInstance);
     }
 
     public static CuratorManager getInstance() throws ServiceException {
@@ -137,41 +115,28 @@ public class CuratorManager {
     }
 
     public Set<String> getActiveServers() throws Exception {
-        Set<String> activeServers = new HashSet<String>();
-        Collection<ServiceInstance<Service>> instances = serviceCache.getInstances();
-        for (ServiceInstance<Service> instance : instances ) {
-            activeServers.add(instance.getPayload().getService());
-        }
-        return activeServers;
+        return registry.getActiveServers();
     }
 
     public void unregisterService(String serverId) throws Exception {
-        Collection<ServiceInstance<Service>> instances = serviceCache.getInstances();
-        for (ServiceInstance<Service> instance : instances ) {
-            if (serverId.equals(instance.getPayload().getService())) {
-                serviceDiscovery.unregisterService(instance);
-                break;
-            }
-        }
+        registry.unregisterService(serverId);
     }
 
     public void registerLocalService() throws Exception {
-        serviceDiscovery.registerService(thisInstance);
+        registry.registerLocalService();
     }
 
     public synchronized void start() throws Exception {
         if (client != null) {
             client.start();
-            serviceDiscovery.start();
-            serviceCache.start();
+            registry.start();
         }
     }
 
     public synchronized void stop() {
         if (client != null) {
-            IOUtil.closeQuietly(serviceCache);
-            IOUtil.closeQuietly(serviceDiscovery);
-            IOUtil.closeQuietly(client);
+            registry.close();
+            MailboxServiceRegistry.closeClient(client);
         }
     }
 

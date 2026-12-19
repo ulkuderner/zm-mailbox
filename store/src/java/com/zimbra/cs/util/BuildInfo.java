@@ -19,6 +19,7 @@ package com.zimbra.cs.util;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
 import java.io.FileReader;
 import java.io.IOException;
 
@@ -88,8 +89,39 @@ public final class BuildInfo {
     }
 
     private static String getType() {
-        File licenseBin = new File("/opt/zimbra/bin/zmlicense");
-        return licenseBin.exists() ? TYPE_NETWORK : TYPE_FOSS;
+        // Profelis: /opt/zimbra/bin/zmlicense FOSS yer tutucusudur (giris sayfasi icin); varligi NE anlamina
+        // gelmez. Bu derleme FOSS kaynagindan.
+        return TYPE_FOSS;
+    }
+
+    /**
+     * zmcontrol -v'nin ikinci sutunu, platform soneki olmadan: zimbra-core paket surumu (dpkg, yoksa rpm),
+     * ornek 10.1.16.PROFELIS.1078. Acilista bir kez okunur; okunamazsa null.
+     */
+    public static final String PACKAGE_VERSION = getPackageVersion();
+
+    private static String getPackageVersion() {
+        String[][] cmds = {
+            { "dpkg-query", "-W", "-f=${Version}", "zimbra-core" },
+            { "rpm", "-q", "--queryformat", "%{version}_%{release}", "zimbra-core" } };
+        for (String[] cmd : cmds) {
+            try {
+                Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                String out;
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
+                    out = r.readLine();
+                }
+                if (p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0 && out != null
+                        && out.trim().matches("[0-9][0-9A-Za-z._+~-]*")) {
+                    // platform/mimari soneki atilir: 10.1.16.PROFELIS.1078.UBUNTU24.64 -> 10.1.16.PROFELIS.1078
+                    return out.trim().replaceFirst(
+                            "(?i)[._-](ubuntu|rhel|centos|oel|sles|rocky|alma|debian|el)[0-9]*([._-][0-9_]+)?$", "");
+                }
+            } catch (Exception e) {
+                // komut yok (dpkg'siz/rpm'siz sistem): siradakini dene
+            }
+        }
+        return null;
     }
 
     /**

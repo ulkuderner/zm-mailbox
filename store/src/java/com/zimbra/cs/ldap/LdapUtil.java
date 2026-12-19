@@ -205,6 +205,34 @@ public class LdapUtil {
        return LdapUtil.expandStr(template, vars);
     }
 
+    /**
+     * CVE-2026-93635: same expansion as {@link #computeDn} for an LDAP search filter template, but the
+     * user-supplied name is escaped per RFC 4515 first, so "jdoe*" or ")(|(x=" match literally.
+     */
+    public static String computeSearchFilter(String name, String template) {
+        return computeDn(escapeFilterValue(name), template);
+    }
+
+    /** RFC 4515 assertion value escaping: \ * ( ) NUL as \5c \2a \28 \29 \00. */
+    public static String escapeFilterValue(String s) {
+        if (s == null) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\5c"); break;
+                case '*':  sb.append("\\2a"); break;
+                case '(':  sb.append("\\28"); break;
+                case ')':  sb.append("\\29"); break;
+                case '\0': sb.append("\\00"); break;
+                default:   sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     //
     // Escape rdn value defined in:
     // http://www.ietf.org/rfc/rfc2253.txt?number=2253

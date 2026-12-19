@@ -245,6 +245,7 @@ public abstract class NioServer implements Server {
         }
         acceptor.getSessionConfig().setBothIdleTime(sc.getMaxIdleTime());
         acceptor.getSessionConfig().setWriteTimeout(sc.getWriteTimeout());
+        acceptor.getSessionConfig().setTcpNoDelay(LC.zimbra_tcp_server_nodelay.booleanValue());
         acceptor.setHandler(new NioHandlerDispatcher(this));
         try {
             acceptor.bind();

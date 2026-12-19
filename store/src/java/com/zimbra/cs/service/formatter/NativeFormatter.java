@@ -75,6 +75,7 @@ import com.zimbra.cs.mailbox.Mailbox;
 import com.zimbra.cs.mailbox.Message;
 import com.zimbra.cs.mime.MPartInfo;
 import com.zimbra.cs.mime.Mime;
+import com.zimbra.cs.mime.MimeTypeNormalizer;
 import com.zimbra.cs.mime.ParsedDocument;
 import com.zimbra.cs.mime.ParsedMessage;
 import com.zimbra.cs.service.UserServlet;
@@ -107,7 +108,8 @@ public final class NativeFormatter extends Formatter {
                                                                                 MimeConstants.CT_APPLICATION_ZIMBRA_SLIDES,
                                                                                 MimeConstants.CT_APPLICATION_ZIMBRA_SPREADSHEET,
                                                                                 MimeConstants.CT_IMAGE_SVG,
-                                                                                MimeConstants.CT_TEXT_XML_LEGACY);
+                                                                                MimeConstants.CT_TEXT_XML_LEGACY,
+                                                                                MimeConstants.CT_APPLICATION_SVG);
 
     @Override
     public FormatType getType() {
@@ -216,11 +218,15 @@ public final class NativeFormatter extends Formatter {
 
             if (contentType == null) {
                 contentType = MimeConstants.CT_TEXT_PLAIN;
+            }  else if (DefangFactory.isDefangXmlContentType(shortContentType)) {
+                contentType = MimeConstants.CT_APPLICATION_OCTET_STREAM;
             } else if (shortContentType.equalsIgnoreCase(MimeConstants.CT_APPLICATION_OCTET_STREAM)) {
-                if ((contentType = MimeDetect.getMimeDetect().detect(Mime.getFilename(mp), mp.getInputStream())) == null)
+                if ((contentType = MimeDetect.getMimeDetect().detect(Mime.getFilename(mp),
+                        mp.getInputStream())) == null)
                     contentType = MimeConstants.CT_APPLICATION_OCTET_STREAM;
-                else
+                else {
                     shortContentType = contentType;
+                }
             }
             // CR or LF in Content-Type causes Chrome to barf, unfortunately
             contentType = contentType.replace('\r', ' ').replace('\n', ' ');
@@ -464,11 +470,14 @@ public final class NativeFormatter extends Formatter {
         } else {
             // defang when the html and svg attachment was requested with disposition inline
             if (disp.equals(Part.INLINE) && isScriptableContent(contentType)) {
-                contentType = Mime.getContentType(contentType).toLowerCase();
+                // ZS-166: yanit turu temizleyicinin sectigi normallestirilmis tur (tarayici ve temizleyici ayni turu gorur)
+                // charset ham Content-Type parametresinden okunur (normalize parametreleri atar)
+                String rawContentType = contentType;
+                contentType = MimeTypeNormalizer.normalize(contentType);
                 BrowserDefang defanger = DefangFactory.getDefanger(contentType);
-                String content = defanger.defang(Mime.getTextReader(is, contentType, defaultCharset), true);
+                String content = defanger.defang(Mime.getTextReader(is, rawContentType, defaultCharset), true);
                 resp.setContentType(contentType);
-                String charset = Mime.getCharset(contentType);
+                String charset = Mime.getCharset(rawContentType);
                 resp.setCharacterEncoding(Strings.isNullOrEmpty(charset) ? Charsets.UTF_8.name() : charset);
                 if (!content.isEmpty()) {
                     resp.setContentLength(content.getBytes().length);
@@ -666,9 +675,10 @@ public final class NativeFormatter extends Formatter {
      * @return true if there's a possiblilty that <script> is valid, false if not
      */
     private static boolean isScriptableContent(String contentType) {
-        contentType = Mime.getContentType(contentType).toLowerCase();
+        contentType = MimeTypeNormalizer.normalize(contentType);
         // only set no-open for 'script type content'
-        return SCRIPTABLE_CONTENT_TYPES.contains(contentType);
+        // ZS-166 ile ayni (normallestirilmis, fail-closed) karar: DefangFactory'nin temizledigi her tur betiklenebilir sayilir
+        return SCRIPTABLE_CONTENT_TYPES.contains(contentType) || DefangFactory.needsDefang(contentType);
 
     }
 }

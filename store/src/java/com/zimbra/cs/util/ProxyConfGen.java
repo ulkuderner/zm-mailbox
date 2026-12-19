@@ -3146,7 +3146,10 @@ public class ProxyConfGen
 
     public static void updateListenAddresses () throws ProxyConfException
     {
-        mVars.put("listen.:addresses", new ListenAddressesVar(mListenAddresses).confValue());
+        // Deger ${web.strict.servername} / ${web.https.port} tasir; fillTemplate (yama 410) degeri
+        // yeniden genisletmez, bu yuzden ic token'lar burada bir kez cozulur. mVars dolu olmali.
+        String value = new ListenAddressesVar(mListenAddresses).confValue();
+        mVars.put("listen.:addresses", StringUtil.fillTemplate(value, mVars));
     }
 
     public static void overrideDefaultVars (CommandLine cl)
@@ -3314,13 +3317,15 @@ public class ProxyConfGen
             mLog.debug("Loading Attrs in Domain Level");
             mDomainReverseProxyAttrs = loadDomainReverseProxyAttrs();
             mServerAttrs = loadServerAttrs();
-            updateListenAddresses();
 
             mLog.debug("Updating Default Variable Map");
             updateDefaultVars();
 
             mLog.debug("Processing Config Overrides");
             overrideDefaultVars(cl);
+
+            // web.https.port / web.strict.servername (override dahil) yuklendikten sonra
+            updateListenAddresses();
 
             String clientCA = loadAllClientCertCA();
             writeClientCAtoFile(clientCA);

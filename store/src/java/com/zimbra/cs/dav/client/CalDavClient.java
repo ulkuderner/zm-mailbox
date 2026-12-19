@@ -87,7 +87,9 @@ public class CalDavClient extends WebDavClient {
                     DavObject davObject = new DavObject((Element)obj);
                     Element e = davObject.getProperty(DavElements.E_CURRENT_USER_PRINCIPAL);
                     if (e != null) {
-                        return e.getStringValue().trim();
+                        String principal = e.getStringValue().trim();
+                        // CVE-2026-93632: sunucunun verdigi mutlak principal URL'si baska hosta istek actiramaz
+                        return isSameOrigin(principal) ? principal : null;
                     }
                 }
             }

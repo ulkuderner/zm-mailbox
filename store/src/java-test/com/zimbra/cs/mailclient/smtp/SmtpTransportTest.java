@@ -187,6 +187,36 @@ public final class SmtpTransportTest {
         Assert.assertNull(server.replay());
     }
 
+    /** CVE-2026-115785: CR/LF in an envelope address must not reach the wire. */
+    @Test(timeout = 3000)
+    public void mailFromCrlfRejected() throws Exception {
+        server = MockTcpServer.scenario()
+            .sendLine("220 test ready")
+            .recvLine() // EHLO
+            .sendLine("250 OK")
+            .recvLine() // QUIT
+            .build().start(PORT);
+
+        Session session = JMSession.getSession();
+        session.getProperties().setProperty("mail.smtp.from", "from@zimbra.com>\r\nRCPT TO:<victim@zimbra.com");
+        Transport transport = session.getTransport("smtp");
+        transport.connect("localhost", PORT, null, null);
+        String raw = "From: sender@zimbra.com\nTo: rcpt@zimbra.com\nSubject: test\n\ntest";
+        MimeMessage msg = new ZMimeMessage(session, new SharedByteArrayInputStream(raw.getBytes(Charsets.ISO_8859_1)));
+        try {
+            transport.sendMessage(msg, msg.getAllRecipients());
+            Assert.fail();
+        } catch (MessagingException expected) {
+        } finally {
+            transport.close();
+        }
+
+        server.shutdown(1000);
+        Assert.assertEquals("EHLO localhost\r\n", server.replay());
+        Assert.assertEquals("QUIT\r\n", server.replay());
+        Assert.assertNull(server.replay());
+    }
+
     @Test(timeout = 3000)
     public void mailSmtpFrom() throws Exception {
         server = MockTcpServer.scenario()

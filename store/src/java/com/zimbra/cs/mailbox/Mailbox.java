@@ -133,6 +133,7 @@ import com.zimbra.cs.fb.FreeBusy;
 import com.zimbra.cs.fb.FreeBusyQuery;
 import com.zimbra.cs.fb.LocalFreeBusyProvider;
 import com.zimbra.cs.html.BrowserDefang;
+import com.zimbra.cs.httpclient.URLUtil;
 import com.zimbra.cs.html.DefangFactory;
 import com.zimbra.cs.imap.ImapMessage;
 import com.zimbra.cs.index.BrowseTerm;
@@ -6139,6 +6140,14 @@ public class Mailbox implements MailboxStore {
                     ZimbraLog.calendar.warn("Unknown organizer " + orgAddress + " in REPLY");
                     continue;
                 }
+                // CVE-2026-93628: only a mailbox allowed to act for the organizer (alias, sendAs or
+                // sendOnBehalfOf) may apply a REPLY to the organizer's calendar.
+                if (LC.calendar_verify_itip_sender.booleanValue() &&
+                        !CalendarItem.isItipSenderAuthorized(orgAddress, getAccount().getName())) {
+                    ZimbraLog.calendar.warn("Not applying REPLY for UID %s received by %s to calendar of organizer %s",
+                            inv.getUid(), getAccount().getName(), orgAddress);
+                    continue;
+                }
                 if (Provisioning.onLocalServer(orgAccount)) {
                     // Run in the context of organizer's mailbox.
                     Mailbox mbox = MailboxManager.getInstance().getMailboxByAccount(orgAccount);
@@ -6291,7 +6300,18 @@ public class Mailbox implements MailboxStore {
                 CalendarPartInfo cpi = pm.getCalendarPartInfo();
                 if (cpi != null && CalendarItem.isAcceptableInvite(getAccount(), cpi)) {
                     if (ICalTok.REPLY.equals(cpi.method)) {
-                        processICalReplies(octxt, cpi.cal, null);
+                        if (!LC.calendar_verify_itip_sender.booleanValue()) {
+                            processICalReplies(octxt, cpi.cal, null);
+                        } else {
+                            // CVE-2026-93628: pass the From address so that only the matching ATTENDEE's
+                            // reply is applied.  Without a usable From the reply stays a plain message.
+                            String replySender = pm.getSenderEmail(true);
+                            if (StringUtil.isNullOrEmpty(replySender)) {
+                                ZimbraLog.calendar.warn("Not applying REPLY without a From address to calendar");
+                            } else {
+                                processICalReplies(octxt, cpi.cal, replySender);
+                            }
+                        }
                     } else if (ICalTok.COUNTER.equals(cpi.method)) {
                         processICalReplies(octxt, cpi.cal, pm.getSender());
                     }
@@ -9169,6 +9189,8 @@ public class Mailbox implements MailboxStore {
                 DbMailItem.delete(mbox, Collections.singletonList(item.getId()), false);
                 // update the folder item count and size accordingly
                 mbox.getFolderById(ID_FOLDER_FILE_SHARED_WITH_ME).updateSize(-1, -1, -item.getSize());
+                // CVE-2026-115786: give back the mailbox-wide size charged by createFileSharedWithMe
+                mbox.updateSize(-item.getSize(), false);
                 success = true;
             } else {
                 throw ServiceException.PERM_DENIED("Revoke operation failed, Invalid request source");
@@ -9196,6 +9218,16 @@ public class Mailbox implements MailboxStore {
                 mbox.getItemCache().remove(item.getId());
                 // rename operation, document revision
                 if (!StringUtil.isNullOrEmpty(fileName) && date != -1) {
+                    if (size == null || size < 0) {
+                        size = item.getSize();
+                    }
+                    // CVE-2026-115786: keep folder and mailbox size in step with the stored size, so that
+                    // deleteFileSharedWithMe gives back exactly what was charged
+                    long delta = size - item.getSize();
+                    if (delta != 0) {
+                        mbox.updateSize(delta, false);
+                        mbox.getFolderById(ID_FOLDER_FILE_SHARED_WITH_ME).updateSize(0, 0, delta);
+                    }
                     new DbMailItem(mbox).updateSharedFile(item, meta, fileName, date, size);
                 } else {
                     // when change in file rights
@@ -9631,7 +9663,10 @@ public class Mailbox implements MailboxStore {
     public void updateFileSharedWithMe(ParsedDocument pd, Document doc) throws ServiceException {
         if (doc != null && doc instanceof Document && doc.getACL() != null && pd != null) {
             for (Grant grant : doc.getACL().getGrants()) {
-                Account acct = Provisioning.getInstance().getAccountById(grant.getGranteeId());
+                // shared-file records only exist for user grantees (see SendShareNotification)
+                if (grant.getGranteeType() != ACL.GRANTEE_USER) {
+                    continue;
+                }
                 FileSharedWithMeRequest req = new FileSharedWithMeRequest();
                 req.setAction("edit");
                 req.setFileUUID(doc.getUuid());
@@ -9642,7 +9677,7 @@ public class Mailbox implements MailboxStore {
                 req.setOwnerAccountId(doc.getAccountId());
                 req.setContentType(doc.getContentType());
                 Element Sharedrequest = JaxbUtil.jaxbToElement(req);
-                sendRequest(acct, Sharedrequest, null, true, ZIMBRA_SOAP_TIMEOUT);
+                sendFileSharedWithMe(grant.getGranteeId(), Sharedrequest);
             }
         }
     }
@@ -10979,6 +11014,41 @@ public class Mailbox implements MailboxStore {
             return response;
         } catch (IOException e) {
             throw ServiceException.PROXY_ERROR(e, soapUri);
+        } finally {
+            transport.shutdown();
+        }
+    }
+
+    /**
+     * CVE-2026-93634: sends an internal FileSharedWithMeRequest to the grantee's mailbox server with the
+     * server's admin token (the handler accepts nothing else), targeting the grantee's mailbox.
+     */
+    public static Element sendFileSharedWithMe(String granteeId, Element request) throws ServiceException {
+        Provisioning prov = Provisioning.getInstance();
+        Account grantee = granteeId == null ? null : prov.getAccountById(granteeId);
+        if (grantee == null) {
+            throw AccountServiceException.NO_SUCH_ACCOUNT(granteeId);
+        }
+        Server server = prov.getServer(grantee);
+        if (server == null) {
+            throw ServiceException.FAILURE("no mail server for account " + grantee.getName(), null);
+        }
+        String url = URLUtil.getAdminURL(server);
+        SoapHttpTransport transport = new SoapHttpTransport(url);
+        try {
+            transport.setUserAgent(ZIMBRA_SOAP_USER_AGENT, ZIMBRA_SOAP_VERSION);
+            transport.setTimeout(ZIMBRA_SOAP_TIMEOUT);
+            transport.setRetryCount(ZIMBRA_SOAP_RETRY_COUNT);
+            transport.setAuthToken(AuthProvider.getAdminAuthToken().toZAuthToken());
+            transport.setTargetAcctId(grantee.getId());
+            transport.setRequestProtocol(SoapProtocol.Soap12);
+
+            logDebugXML(request);
+            Element response = transport.invokeWithoutSession(request.detach());
+            logDebugXML(response);
+            return response;
+        } catch (IOException e) {
+            throw ServiceException.PROXY_ERROR(e, url);
         } finally {
             transport.shutdown();
         }
